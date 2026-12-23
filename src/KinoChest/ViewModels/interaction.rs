@@ -22,11 +22,32 @@ use crate::Core::{
     shelf::{self, Scope},
 };
 use crate::MainWindow::offscreen::{offscreen_window, offscreen_window_with_clipboard};
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, ItemRc, LogicalRect, WindowInner,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, path::Path, rc::Rc};
 
 mod info_focus;
 mod keyboard;
+
+/// Where the window shows the control that a screen reader calls `label`. A button is as wide as
+/// its text, so the place of its neighbours depends on the font of the computer.
+fn place_of(ui: &MainWindow, label: &str) -> LogicalRect {
+    fn find(item: ItemRc, label: &str) -> Option<ItemRc> {
+        let name = item.accessible_string_property(AccessibleStringProperty::Label);
+        if name.is_some_and(|name| name == label) {
+            return Some(item);
+        }
+        std::iter::successors(item.first_child(), ItemRc::next_sibling)
+            .find_map(|child| find(child, label))
+    }
+    let window = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    let item = find(window, label).unwrap_or_else(|| panic!("nothing is called {label}"));
+    let mut place = item.geometry();
+    place.origin = item.map_to_window(place.origin);
+    place
+}
 
 #[test]
 fn changing_or_closing_a_library_clears_only_copy_specific_searches() {
@@ -441,8 +462,8 @@ fn check_mouse_clear(focused: bool) {
         assert!(browse.get_searching());
         let revision = menus.get_search_revision();
         // Both clear controls use the same mouse position at the right
-        // edge of Search in the rendered toolbar.
-        click(width as f32 - 481., 76.);
+        // edge of Search in the rendered toolbar, just before Shelf.
+        click(place_of(&ui, "Shelf").min_x() - 28., 76.);
         assert!(
             browse.get_query().is_empty(),
             "width {width}, focused {focused}"
@@ -1703,9 +1724,13 @@ fn season_tabs_and_episode_rows_choose_only_one_file() {
     series.set_state(panel);
     window.set_size(slint::PhysicalSize::new(900, 470));
     draw();
+    let next_season = || {
+        let button = place_of(&ui, "Next season").center();
+        click(button.x, button.y);
+    };
     click(362., 134.);
     assert_eq!(series.get_state().tab_index, 0);
-    click(650., 134.);
+    next_season();
     assert_eq!(series.get_state().tab_index, 1);
     // The arrow keys go from season to season and stop at the first.
     for (key, index) in [
@@ -1719,9 +1744,9 @@ fn season_tabs_and_episode_rows_choose_only_one_file() {
     }
     click(283., 134.);
     assert_eq!(series.get_state().tab_index, 0);
-    click(650., 134.);
+    next_season();
     assert_eq!(series.get_state().tab_index, 1);
-    click(655., 134.);
+    next_season();
     assert_eq!(series.get_state().tab_index, 2);
     click(540., 134.);
     assert_eq!(series.get_state().tab_index, 3);
