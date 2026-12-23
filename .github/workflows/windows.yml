@@ -1,0 +1,138 @@
+name: KinoChest Windows installer build and release checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign_release:
+        description: Sign KinoChest and Setup on the protected default branch
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      # The tests need no debug information. Without it they build with far less memory and disk space.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      setup_hash: ${{ steps.build.outputs.hash }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, including #2527
+        with:
+          persist-credentials: false
+      - name: Reject signing outside the protected default branch
+        if: inputs.sign_release && (!github.ref_protected || github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
+        run: throw 'Signing requires the protected default branch.'
+      - name: Check the files, versions and lists that a release is made from
+        run: |
+          if (!(Test-Path -LiteralPath 'tests/check-release-inputs.ps1' -PathType Leaf)) {
+            throw 'Missing required workflow file tests/check-release-inputs.ps1.'
+          }
+          ./tests/check-release-inputs.ps1
+      - name: Require the independently configured release publisher pin
+        if: inputs.sign_release
+        env:
+          PIN: ${{ vars.RELEASE_SIGNER_SHA256 }}
+        run: |
+          if ($env:PIN -notmatch '\A[0-9a-f]{64}\z') { throw 'Configure RELEASE_SIGNER_SHA256 before signing.' }
+      - name: Install the pinned Windows toolchain
+        run: rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+      - name: Check for libraries that come in twice
+        run: |
+          ./tests/check-dependencies.ps1
+          ./.github/workflows/check-duplicates.ps1
+      - name: Run all tests natively
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: cargo test --locked --all-targets
+      - name: Test the engines of Setup and the uninstaller
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          foreach ($folder in 'installer', 'uninstaller') {
+            cargo test --locked --manifest-path "$folder/engine/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { throw "The tests of the $folder failed." }
+          }
+      - name: Build KinoChest, the uninstaller and Setup using NSIS 3.13
+        id: build
+        run: |
+          $compiler = ./.github/workflows/prepare-nsis.ps1
+          $setup = Get-Item -LiteralPath (./installer/build.ps1 -CompilerPath $compiler -RequiredNsisSeries '3.13')
+          if ($setup.Name -cnotmatch '\AKinoChest-([0-9]+\.[0-9]+\.[0-9]+)-Windows-x64-Setup\.exe\z') { throw 'Unexpected name for Setup.' }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "hash=$((Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+      - name: Install, check, repair and uninstall KinoChest
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          $setup = "target/installer/KinoChest-$env:VERSION-Windows-x64-Setup.exe"
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $setup -Destination target/unpacked
+          ./.github/workflows/test-installer.ps1 -Setup $setup -PayloadDirectory target/unpacked/payload -Version $env:VERSION
+      - name: Upload the Windows setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.sign_release && 'signing-input-setup' || 'kinochest-windows-x64-setup' }}
+          path: target/installer/KinoChest-${{ steps.build.outputs.version }}-Windows-x64-Setup.exe
+          retention-days: ${{ inputs.sign_release && 1 || 0 }}
+          if-no-files-found: error
+
+  sign-setup:
+    needs: windows
+    if: inputs.sign_release
+    uses: ./.github/workflows/sign-windows.yml
+    with:
+      version: ${{ needs.windows.outputs.version }}
+      setup_hash: ${{ needs.windows.outputs.setup_hash }}
+      publisher_sha256: ${{ vars.RELEASE_SIGNER_SHA256 }}
+
+  verify-release:
+    needs: [windows, sign-setup]
+    if: ${{ !cancelled() && inputs.sign_release }}
+    runs-on: windows-2022
+    steps:
+      - name: Require each release stage to have succeeded
+        if: contains(needs.*.result, 'skipped') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: throw 'Every Windows release stage must succeed.'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signing-output-setup
+          path: verified-setup
+      - name: Verify the signed Setup independently and install it
+        env:
+          PIN: ${{ vars.RELEASE_SIGNER_SHA256 }}
+          SIGNED_HASH: ${{ needs.sign-setup.outputs.signed_hash }}
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          $setup = "verified-setup/KinoChest-$env:VERSION-Windows-x64-Setup.exe"
+          if ($env:SIGNED_HASH -notmatch '\A[0-9a-f]{64}\z' -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $env:SIGNED_HASH) {
+            throw 'The setup artifact differs from the authenticated signing output.'
+          }
+          $check = @{ Directory = 'verified-setup'; Version = $env:VERSION }
+          ./.github/workflows/verify-release.ps1 @check -PublisherSha256 $env:PIN -Destination candidate
+          # A valid signature with any other pin must fail before promotion.
+          $first = if ($env:PIN[0] -eq '0') { '1' } else { '0' }
+          $rejected = $false
+          try {
+            ./.github/workflows/verify-release.ps1 @check -PublisherSha256 ($first + $env:PIN.Substring(1)) -Destination rejected
+          } catch {
+            if ($_.Exception.Message -notlike 'Missing, untrusted or untimed publisher signature*') { throw }
+            $rejected = $true
+          }
+          if (!$rejected) { throw 'The verification script accepted a different publisher pin.' }
+          ./.github/workflows/test-installer.ps1 -Setup $setup -PayloadDirectory candidate/payload -Version $env:VERSION
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kinochest-signed-x64-setup
+          path: verified-setup/KinoChest-${{ needs.windows.outputs.version }}-Windows-x64-Setup.exe
+          if-no-files-found: error

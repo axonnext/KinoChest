@@ -1,0 +1,101 @@
+name: Sign Windows release artifacts
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      setup_hash:
+        type: string
+        required: true
+      publisher_sha256:
+        type: string
+        required: true
+    outputs:
+      signed_hash:
+        description: SHA-256 of the final signed Setup
+        value: ${{ jobs.sign.outputs.signed_hash }}
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.event.inputs.sign_release == 'true' &&
+      github.workflow_ref == format('{0}/.github/workflows/windows.yml@{1}', github.repository, github.ref) &&
+      github.ref_protected && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: windows-signing
+    # Restrict this runner group to this workflow on the protected branch.
+    # Use the protected commit for the NSIS recipe. Never run the downloaded Setup or anything in it.
+    runs-on:
+      group: kinochest-signing
+    timeout-minutes: 30
+    outputs:
+      signed_hash: ${{ steps.sign.outputs.hash }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signing-input-setup
+          path: ${{ runner.temp }}/kinochest-${{ github.run_id }}-${{ github.run_attempt }}/input
+      - name: Authenticate the tested Setup, sign its programs and build it again
+        shell: pwsh
+        id: sign
+        env:
+          VERSION: ${{ inputs.version }}
+          SETUP_HASH: ${{ inputs.setup_hash }}
+          # sign-file.ps1 reads these two.
+          SIGNING_CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
+          RELEASE_SIGNER_SHA256: ${{ inputs.publisher_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP "kinochest-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if ($env:VERSION -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Invalid installer version.' }
+          $name = "KinoChest-$env:VERSION-Windows-x64-Setup.exe"
+          $items = @(Get-ChildItem -LiteralPath (Join-Path $work 'input') -Force | Select-Object -First 2)
+          if ($items.Count -ne 1 -or $items[0].Name -cne $name -or $items[0].PSIsContainer -or
+              ($items[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected installer artifact.' }
+          $setup = $items[0].FullName
+          if ($env:SETUP_HASH -notmatch '\A[0-9a-f]{64}\z' -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $env:SETUP_HASH) {
+            throw 'Setup differs from the tested build.'
+          }
+          if ($env:SIGNING_CERT_SHA1 -notmatch '\A[0-9a-f]{40}\z') { throw 'Invalid signing certificate thumbprint' }
+          $cert = Get-Item "Cert:\CurrentUser\My\$env:SIGNING_CERT_SHA1"
+          if ($env:RELEASE_SIGNER_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
+              $cert.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $env:RELEASE_SIGNER_SHA256) {
+            throw 'The signing certificate does not match the independently configured publisher pin.'
+          }
+          if ($cert.Subject -eq $cert.Issuer) { throw 'Self-issued signing certificate rejected.' }
+          $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+          try {
+            $null = $chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+            if (!$chain.Build($cert) -or $chain.ChainElements.Count -lt 2) {
+              throw 'A trusted code-signing certificate chain is required.'
+            }
+          } finally { $chain.Dispose() }
+          if (!$cert.HasPrivateKey) { throw 'No signing key' }
+
+          $tested = Join-Path $work 'tested'
+          $signed = Join-Path $work 'signed'
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $setup -Destination $tested
+          # Signs the application, both engines, the uninstaller and Setup, each as soon as it is ready.
+          $result = ./installer/build.ps1 -RequiredNsisSeries '3.13' -ProgramDirectory (Join-Path $tested 'programs') `
+            -SignWith ./.github/workflows/sign-file.ps1 -OutputDirectory (Join-Path $work 'output')
+          ./.github/workflows/extract-installer-payload.ps1 -Setup $result -Destination $signed
+          # Only the two signed programs may differ from the tested files.
+          $lists = foreach ($folder in $tested, $signed) {
+            (Get-Content -LiteralPath (Join-Path $folder 'manifest.txt') |
+              Where-Object { $_ -notmatch '\A[0-9a-f]{64}  (kinochest|Uninstall KinoChest)\.exe\z' }) -join "`n"
+          }
+          if (!$lists[0] -or $lists[0] -cne $lists[1]) { throw 'The signed Setup installs other files than the tested one.' }
+          "hash=$((Get-FileHash -LiteralPath $result -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signing-output-setup
+          path: ${{ runner.temp }}/kinochest-${{ github.run_id }}-${{ github.run_attempt }}/output/KinoChest-${{ inputs.version }}-Windows-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
