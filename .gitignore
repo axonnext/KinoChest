@@ -1,0 +1,18 @@
+# Cargo output and finished installers
+/target/
+/installer/engine/target/
+/uninstaller/engine/target/
+/KinoChest-*.zip
+/KinoChest-*-Setup.exe
+
+# Settings, keys and libraries of a copy that runs from this folder
+/settings.axn2
+/data/
+/posters/
+
+# Signing credentials and desktop metadata
+*.pfx
+*.p12
+*.key
+.DS_Store
+Thumbs.db
