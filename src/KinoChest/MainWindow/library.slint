@@ -1,0 +1,110 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, ElidedButton } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { DeletionData } from "deletion.slint";
+import { ScanData } from "scan.slint";
+
+export struct SidebarLibraryItem {
+    name: string,
+    path: string,
+    is-active: bool,
+}
+
+export global LibraryData {
+    in-out property <[SidebarLibraryItem]> libraries: [];
+    in property <int> active-index: -1;
+    in-out property <bool> opened: false;
+    // A library is being read in the background.
+    in-out property <bool> loading: false;
+    // The catalogue is being exported or imported, or files are being recycled.
+    in-out property <bool> catalogue-busy: false;
+    callback add();
+    callback select(string);
+    callback remove(string);
+    callback export-catalogue();
+    callback import-catalogue();
+}
+
+// Libraries use all space below Browse. Only the folders scroll
+// once they no longer fit, leaving the Add button in reach.
+export component LibraryList inherits VerticalBox {
+    // The room the folders have. They take less when there are only a few.
+    in property <length> space;
+    out property <length> row-pitch: 36px;
+    out property <length> list-height: max(0px, LibraryData.libraries.length * self.row-pitch - 4px);
+    out property <length> heading-height: heading.height;
+    spacing: 6px;
+    padding: 0px;
+    vertical-stretch: 1;
+    alignment: start;
+
+    heading := HorizontalBox {
+        padding: 0px;
+        height: 32px;
+        Text {
+            text: "LIBRARIES";
+            color: Theme.text-muted;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "+ Add";
+            enabled: !ScanData.running && !DeletionData.recycling;
+            clicked => {
+                LibraryData.add();
+            }
+        }
+    }
+
+    folders := ScrollView {
+        height: min(root.list-height, root.space);
+        content-height: root.list-height;
+        property <int> active-index: LibraryData.active-index;
+        // Reposition only when the selection or available space
+        // changes. Ordinary scrolling never snaps back.
+        function reveal-current() {
+            let offset = max(0px, self.content-height - self.visible-height);
+            let start = self.active-index * root.row-pitch;
+            let end = start + root.row-pitch - 4px;
+            let current = clamp(-self.content-y, 0px, offset);
+            let next = self.active-index < 0 ? current
+                : min(start, max(current, end - self.visible-height));
+            self.content-y = -clamp(next, 0px, offset);
+        }
+        changed active-index => { self.reveal-current(); }
+        changed visible-height => { self.reveal-current(); }
+        changed content-height => { self.reveal-current(); }
+        VerticalBox {
+            spacing: 4px;
+            padding: 0px;
+            padding-right: root.list-height > root.space ? 14px : 0px;
+            alignment: start;
+            for lib in LibraryData.libraries: HorizontalBox {
+                height: root.row-pitch - 4px;
+                spacing: 4px;
+                padding: 0px;
+                ElidedButton {
+                    text: lib.name;
+                    Tooltip { text: @markdown("\{lib.path}"); }
+                    primary: lib.is-active;
+                    enabled: !ScanData.running && !DeletionData.recycling;
+                    clicked => {
+                        LibraryData.select(lib.path);
+                    }
+                }
+                Button {
+                    text: "×";
+                    screen-reader-label: "Remove " + lib.name + " from Libraries";
+                    width: 28px;
+                    enabled: !ScanData.running && !DeletionData.recycling;
+                    clicked => {
+                        LibraryData.remove(lib.path);
+                    }
+                }
+            }
+        }
+    }
+}

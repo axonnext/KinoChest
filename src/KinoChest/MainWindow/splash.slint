@@ -1,0 +1,19 @@
+// The splash screen: KinoChest's picture, without a frame, shown at startup for a few seconds
+// (`SPLASH_TIME` in splash.rs) before the main window opens in its place.
+export component SplashWindow inherits Window {
+    // Its size, in the picture's own proportions (2576 × 1438); Rust centres it on the screen.
+    out property <length> splash-width: 800px;
+    out property <length> splash-height: 447px;
+
+    title: "KinoChest";
+    no-frame: true;
+    width: root.splash-width;
+    height: root.splash-height;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("../../../assets/splash.jpg");
+        image-fit: cover;
+    }
+}

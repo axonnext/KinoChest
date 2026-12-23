@@ -1,0 +1,260 @@
+import { HorizontalBox, ProgressIndicator, VerticalBox } from "std-widgets.slint";
+import { Button, Card, ModalScrim } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+
+// One line of the Scan popup: what is counted, and how many; or, under such a line, one of what
+// it counts (`item`: a folder that could not be read), with no value.
+export struct ScanDetail {
+    label: string,
+    value: string,
+    item: bool,
+}
+
+export global ScanData {
+    in-out property <bool> running: false;
+    in-out property <float> progress: 0.0;
+    callback rescan();
+    callback cancel();
+
+    // The Scan popup, opened by Add Library and only then. Its stages (`stage`):
+    // 0 looking through the chosen folder; 1 showing what it holds, with Scan to add it;
+    // 2 following its opening and scan; 3 showing how that ended, until it is closed. At its
+    // top, under the folder, the progress bar and what is being done (`doing`: the
+    // file being checked, say); then a few lines (`details`) with a few words under
+    // them (`text`). Other scans (at startup, Rescan, a library chosen in the
+    // sidebar) show only in the progress bar under the toolbar, as does this one once the popup
+    // is hidden, and end with a message when there is something to tell.
+    in-out property <bool> shown: false;
+    in-out property <int> stage: 0;
+    // An unrelated library can still be scanning while this one opens.
+    in-out property <bool> following: false;
+    in-out property <float> popup-progress: 0.0;
+    in-out property <string> folder: "";
+    in-out property <string> doing: "";
+    in-out property <[ScanDetail]> details: [];
+    in-out property <string> text: "";
+    // The popup's Scan, which adds the folder it shows and scans it; and its Cancel
+    // (before Scan: nothing is added), Hide (the scan goes on), or Close.
+    callback start();
+    callback close();
+
+    // What to ask about the library's drive, or nothing to ask.
+    in-out property <string> drive-question;
+    callback accept-drive();
+    callback reject-drive();
+}
+
+// A folder chosen with Add Library is looked through first, and the popup shows what it holds;
+// Scan adds it to the sidebar and scans it, with the popup following, then shows what the scan
+// found. Cancel (before Scan) adds nothing, Hide leaves the scan running, and Cancel Scan stops it.
+// Settings and About, from the menu, open over it.
+export component ScanPopup inherits ModalScrim {
+    focus-start => { scan-dismiss.focus(); }
+    dismiss => { ScanData.close(); }
+    layer: 3;
+
+    Card {
+        width: min(root.width - 80px, 560px);
+        height: min(root.height - 60px, 480px);
+
+        VerticalBox {
+            padding: 22px;
+            // The lines' scroll bar is drawn in the right margin, clear of them: everything
+            // else keeps the rest of the margin itself.
+            padding-right: 8px;
+            spacing: 10px;
+
+            VerticalLayout {
+                padding-right: 14px;
+                spacing: 10px;
+                vertical-stretch: 0;
+
+                Text {
+                    text: "Scan";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                // The folder. A path too long for the line breaks across lines: without
+                // `elide`, a word-wrapping text is never narrower than its longest word.
+                Text {
+                    text: ScanData.folder;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+
+                // How far it is: moving while the folder is looked through or the library is
+                // opened, filling as the files are checked, empty until Scan, and where the
+                // scan ended (full when it finished).
+                ProgressIndicator {
+                    height: 6px;
+                    progress: ScanData.popup-progress;
+                    indeterminate: ScanData.stage == 0
+                        || (ScanData.stage == 2 && !ScanData.following);
+                }
+                // What is being scanned: the file being checked or looked up ("Looking up:
+                // The.Matrix.1999.mkv"), or the step ("Looking through the folder…", "Ready
+                // to scan.", "Done."). It always has room for three lines, so a file's name
+                // taking more lines or fewer than the one before does not move what is under
+                // it; a name longer still is cut short on the third.
+                Rectangle {
+                    height: 3 * doing-line.preferred-height;
+                    clip: true;
+
+                    // One line of the text, measured; never shown.
+                    doing-line := Text {
+                        text: "Looking up:";
+                        font-size: 13px;
+                        visible: false;
+                    }
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-alignment: top;
+                        text: ScanData.doing;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            // The lines, and what the popup says under them, scrolled when they are more than
+            // it has room for (a long list of paths that could not be read).
+            ScrollView {
+                // Each stage's lines are read from their first.
+                property <int> stage: ScanData.stage;
+                changed stage => {
+                    self.content-y = 0;
+                }
+
+                VerticalLayout {
+                    spacing: 10px;
+                    // Clear of the scroll bar, which is drawn over the right edge: what is
+                    // left of the margin.
+                    padding-right: 14px;
+
+                    // What is counted, and how many: what the folder holds, how far the scan
+                    // is, or what it found.
+                    VerticalLayout {
+                        spacing: 3px;
+                        for detail in ScanData.details: HorizontalLayout {
+                            spacing: 12px;
+                            // One of what the line above counts (a folder that could not be
+                            // read), set in under it; a long one breaks across lines.
+                            padding-left: detail.item ? 14px : 0px;
+                            Text {
+                                text: detail.label;
+                                color: detail.item ? Theme.text-secondary : Theme.text-muted;
+                                font-size: detail.item ? 12px : 13px;
+                                wrap: detail.item ? TextWrap.word-wrap : TextWrap.no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: detail.value;
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+
+                    // What Scan will do, or anything to know about the scan.
+                    Text {
+                        text: ScanData.text;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-stretch: 1;
+                        vertical-alignment: top;
+                    }
+                }
+            }
+
+            HorizontalBox {
+                padding: 0px;
+                padding-right: 14px;
+                spacing: 8px;
+                alignment: end;
+                scan-dismiss := Button {
+                    layer: 3;
+                    text: ScanData.stage <= 1 ? "Cancel" : ScanData.stage == 2 ? "Hide" : "Close";
+                    primary: ScanData.stage == 3;
+                    clicked => { ScanData.close(); }
+                }
+                if ScanData.stage == 1: Button {
+                    layer: 3;
+                    text: "Scan";
+                    primary: true;
+                    clicked => {
+                        ScanData.start();
+                    }
+                }
+                if ScanData.stage == 2 && ScanData.following && ScanData.running: Button {
+                    layer: 3;
+                    text: "Cancel Scan";
+                    clicked => {
+                        ScanData.cancel();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Asked before a scan of a library that may be on a different drive changes anything.
+export component DriveQuestion inherits ModalScrim {
+    layer: 8;
+    focus-start => { drive-cancel.focus(); }
+    dismiss => { ScanData.reject-drive(); }
+    Card {
+        width: min(root.width - 36px, 560px);
+        height: min(root.height - 44px, 276px);
+        VerticalBox {
+            padding: 18px;
+            spacing: 10px;
+            Text {
+                text: "Check library drive";
+                color: Theme.text-primary;
+                font-size: 17px;
+                font-weight: 700;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    Text {
+                        text: ScanData.drive-question;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                alignment: end;
+                drive-cancel := Button {
+                    layer: 8;
+                    text: "Cancel";
+                    clicked => { ScanData.reject-drive(); }
+                }
+                drive-continue := Button {
+                    layer: 8;
+                    text: "Continue";
+                    clicked => { ScanData.accept-drive(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Scrolling areas and lists with a bar that is easy to see and to catch: 4 pixels wide at rest and 8
+// under the mouse, where Slint's own have 2 and 6. Everything else looks and works like the Fluent
+// widgets of Slint 1.19.1, on which this file and the arrows (scroll-*.svg) are based
+// (Copyright © SixtyFPS GmbH <info@slint.dev>, used under GPL-3.0-only).
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// The arrow at an end of a bar, shown while the mouse is over the bar.
+component BarArrow inherits TouchArea {
+    in property <image> icon;
+    in property <bool> horizontal;
+    width: root.horizontal ? 6px : 8px;
+    height: root.horizontal ? 8px : 6px;
+
+    arrow := Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        source: root.icon;
+        colorize: Palette.border;
+        accessible-role: none;
+        animate colorize { duration: 150ms; }
+        animate width, height { duration: 150ms; easing: ease-out; }
+    }
+
+    states [
+        pressed when root.pressed: {
+            opacity: 1;
+            arrow.width: root.width - 2px;
+        }
+        hover when root.has-hover: {
+            opacity: 1;
+            arrow.colorize: Theme.fluent-text-secondary;
+        }
+    ]
+}
+
+component ScrollBar inherits Rectangle {
+    in property <bool> horizontal;
+    // How far the content can move, and how much of it shows.
+    in property <length> maximum;
+    in property <length> page-size;
+    in-out property <length> value;
+    in property <ScrollBarPolicy> policy: ScrollBarPolicy.as-needed;
+    in property <bool> enabled;
+    callback scrolled();
+
+    private property <length> thickness: 4px;
+    // Room for an arrow at each end.
+    private property <length> inset: 16px;
+    private property <length> track: (root.horizontal ? root.width : root.height) - 2 * root.inset;
+    private property <length> thumb-length: root.maximum <= 0px ? 0px
+        : max(min(16px, root.horizontal ? root.width : root.height),
+            root.track * (root.page-size / (root.maximum + root.page-size)));
+    private property <length> step: 10px;
+
+    border-width: 1px;
+    border-radius: 7px;
+    visible: root.policy == ScrollBarPolicy.always-on || (root.policy == ScrollBarPolicy.as-needed && root.maximum > 0px);
+    clip: true;
+
+    states [
+        hover when area.has-hover || back.has-hover || forward.has-hover: {
+            background: Palette.alternate-background;
+            thickness: 8px;
+            back.opacity: 1;
+            forward.opacity: 1;
+        }
+    ]
+    animate thickness { duration: 150ms; easing: ease-out; }
+
+    thumb := Rectangle {
+        width: root.horizontal ? root.thumb-length : root.thickness;
+        height: root.horizontal ? root.thickness : root.thumb-length;
+        x: root.horizontal ? root.inset + (root.track - self.width) * (-root.value / root.maximum)
+            : parent.width - 3px - self.width;
+        y: root.horizontal ? parent.height - 3px - self.height
+            : root.inset + (root.track - self.height) * (-root.value / root.maximum);
+        border-radius: (root.horizontal ? self.height : self.width) / 2;
+        background: Palette.border;
+        animate width, height { duration: 150ms; easing: ease-out; }
+    }
+
+    area := TouchArea {
+        // Where the drag began. A list learns its full height only while it is scrolled, so the drag
+        // starts anew from the same place whenever that changes.
+        private property <length> pressed-value;
+        private property <length> pressed-maximum;
+        private property <length> pressed-at;
+        private property <length> mouse: root.horizontal ? self.mouse-x : self.mouse-y;
+        function begin() {
+            self.pressed-value = -root.value;
+            self.pressed-maximum = root.maximum;
+            self.pressed-at = self.mouse;
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) { self.begin(); }
+        }
+        moved => {
+            if (self.enabled && self.pressed) {
+                if (self.pressed-maximum != root.maximum) { self.begin(); }
+                root.value = -clamp(
+                    self.pressed-value + (self.mouse - self.pressed-at)
+                        * (root.maximum / (root.track - (root.horizontal ? thumb.width : thumb.height))),
+                    0px, root.maximum);
+                root.scrolled();
+            }
+        }
+        scroll-event(event) => {
+            let distance = root.horizontal ? event.delta-x : event.delta-y;
+            if (distance == 0px) { return reject; }
+            root.value = clamp(root.value + distance, -root.maximum, 0px);
+            return accept;
+        }
+    }
+
+    back := BarArrow {
+        opacity: 0;
+        horizontal: root.horizontal;
+        icon: root.horizontal ? @image-url("scroll-left.svg") : @image-url("scroll-up.svg");
+        x: root.horizontal ? 4px : (parent.width - self.width) / 2;
+        y: root.horizontal ? (parent.height - self.height) / 2 : 4px;
+        clicked => { root.value = min(0px, root.value + root.step); }
+    }
+    forward := BarArrow {
+        opacity: 0;
+        horizontal: root.horizontal;
+        icon: root.horizontal ? @image-url("scroll-right.svg") : @image-url("scroll-down.svg");
+        x: root.horizontal ? parent.width - self.width - 4px : (parent.width - self.width) / 2;
+        y: root.horizontal ? (parent.height - self.height) / 2 : parent.height - self.height - 4px;
+        clicked => { root.value = max(-root.maximum, root.value - root.step); }
+    }
+}
+
+export component ScrollView {
+    in property <bool> enabled: true;
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> content-width <=> flickable.content-width;
+    in-out property <length> content-height <=> flickable.content-height;
+    in-out property <length> content-x <=> flickable.content-x;
+    in-out property <length> content-y <=> flickable.content-y;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy <=> vertical-bar.policy;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy <=> horizontal-bar.policy;
+    callback scrolled <=> flickable.flicked;
+
+    min-width: 50px;
+    min-height: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-width: 100%;
+    preferred-height: 100%;
+
+    flickable := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-y <=> vertical-bar.value;
+        content-x <=> horizontal-bar.value;
+        width: parent.width;
+        height: parent.height;
+        @children
+    }
+    vertical-bar := ScrollBar {
+        enabled: root.enabled;
+        width: 14px;
+        height: horizontal-bar.visible ? parent.height - horizontal-bar.height : parent.height;
+        x: flickable.width + flickable.x - self.width;
+        y: flickable.y;
+        maximum: flickable.content-height - flickable.height;
+        page-size: flickable.height;
+        scrolled => { root.scrolled(); }
+    }
+    horizontal-bar := ScrollBar {
+        enabled: root.enabled;
+        horizontal: true;
+        width: vertical-bar.visible ? parent.width - vertical-bar.width : parent.width;
+        height: 14px;
+        x: flickable.x;
+        y: flickable.height + flickable.y - self.height;
+        maximum: flickable.content-width - flickable.width;
+        page-size: flickable.width;
+        scrolled => { root.scrolled(); }
+    }
+}
+
+// Slint only makes the rows on screen for a `for` in a list, and it goes by this component's name.
+export component ListView inherits ScrollView {
+    @children
+    accessible-role: list;
+    // Slint fills in what this does.
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) { }
+}

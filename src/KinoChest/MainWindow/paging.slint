@@ -1,0 +1,112 @@
+import { Button } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+
+// Measure wrapped text with the same font and renderer used by the visible
+// page. Layout is recalculated only when its text or available size changes.
+export struct PlotLayout {
+    pages: [string],
+    starts: [int],
+    current: int,
+}
+
+export global PageLayout {
+    callback split(string, length, length, int) -> PlotLayout;
+    callback cover-lines(string, length, int) -> [string];
+}
+
+component PageButtons inherits HorizontalLayout {
+    in property <int> layer;
+    in property <int> page;
+    in property <int> pages;
+    callback choose(int);
+    height: 32px;
+    spacing: 8px;
+    Text {
+        horizontal-stretch: 1;
+        color: Theme.text-secondary;
+        text: "Page " + (root.page + 1) + " of " + root.pages;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    Button {
+        layer: root.layer;
+        text: "Previous";
+        width: 92px;
+        enabled: root.page > 0;
+        clicked => { root.choose(root.page - 1); }
+    }
+    Button {
+        layer: root.layer;
+        text: "Next";
+        width: 92px;
+        enabled: root.page + 1 < root.pages;
+        clicked => { root.choose(root.page + 1); }
+    }
+}
+
+// Text that fits the space it has, or is read a page at a time.
+export component ReadingPane inherits Rectangle {
+    in property <int> layer;
+    in property <string> text;
+    // Only a mouse choice moves the reading position. A resize may
+    // put that passage on a different page several times in a row.
+    private property <int> anchor: 0;
+    private property <PlotLayout> spread;
+    private property <int> page: root.spread.current;
+    private property <[string]> pages: root.spread.pages;
+    private property <length> line-width: self.width - 32px;
+    in property <length> inset-y: 14px;
+    // Leave the navigation row out of the measurement when the entire text
+    // fits. A short synopsis can use those lines without an extra page.
+    private property <length> gap: root.inset-y < 14px ? 4px : 12px;
+    private property <length> page-height: self.height - 2 * root.inset-y - 32px - root.gap;
+    out property <length> full-height: full-plot.preferred-height + 2 * root.inset-y;
+    private property <bool> fits: root.full-height <= root.height;
+    full-plot := Text {
+        visible: false;
+        accessible-role: none;
+        width: max(1px, root.line-width);
+        font-size: 13px;
+        wrap: word-wrap;
+        text: root.text;
+    }
+    background: Theme.bg-surface-alt;
+    border-radius: Theme.radius-md;
+
+    function reflow() {
+        if (root.fits) {
+            root.spread = { pages: [root.text], starts: [0], current: 0 };
+        } else if (root.line-width > 0px && root.page-height > 0px) {
+            root.spread = PageLayout.split(root.text, root.line-width, root.page-height, root.anchor);
+        }
+    }
+    init => { root.reflow(); }
+    changed text => { root.anchor = 0; root.reflow(); }
+    changed line-width => { root.reflow(); }
+    changed page-height => { root.reflow(); }
+    changed fits => { root.reflow(); }
+
+    Text {
+        x: 16px;
+        y: root.inset-y;
+        width: root.line-width;
+        height: root.fits ? root.height - 2 * root.inset-y : root.page-height;
+        text: root.pages.length > root.page ? root.pages[root.page] : root.text;
+        vertical-alignment: top;
+        color: Theme.text-secondary;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    if root.pages.length > 1: PageButtons {
+        layer: root.layer;
+        x: 16px;
+        y: root.height - root.inset-y - self.height;
+        width: root.line-width;
+        page: root.page;
+        pages: root.pages.length;
+        choose(n) => {
+            root.anchor = root.spread.starts[n];
+            root.spread.current = n;
+        }
+    }
+}

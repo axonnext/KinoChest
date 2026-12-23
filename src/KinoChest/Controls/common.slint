@@ -1,0 +1,590 @@
+// What every page is built from: dialogs, tabs and badges, and the standard widgets the app uses,
+// each with a frame that can be seen in the light scheme.
+// Fluent's light controls are white, and their own frames are too faint to make one out on a
+// white surface: a button's and a list box's are 6 % black, a field's is too but for its bottom
+// edge, and a check box's is one thin line. So each control here is the standard widget with a
+// frame of the app's colours (see `Theme`) drawn over Fluent's, in the same place and with the
+// same corners; the dark scheme keeps Fluent's own frames, which show. While Fluent draws its
+// focus ring around a control (it has the keyboard focus), the frame steps aside, so the ring
+// stays whole. Everything else (looks, sizes, states, focus, accessibility) is the
+// standard widget's: it fills the control and gives it its sizes, and the frame takes no
+// clicks, so input reaches the widget under it. The list box alone is the app's own (see
+// `ListBox`), so that its list scrolls with the same bar as every page.
+import {
+    Button as StdButton, CheckBox as StdCheckBox, LineEdit as StdLineEdit, Palette
+} from "std-widgets.slint";
+import { ListBox } from "list_box.slint";
+import { Theme } from "theme.slint";
+
+// A dialog remembers the control that had focus on the layer below it. An opener can
+// disappear while a scan rebuilds a list; in that case the layer's default focus remains.
+export global FocusHistory {
+    in-out property <int> layer;
+    in-out property <int> active-id;
+    in-out property <int> next-id;
+    in-out property <int> requested-id;
+    in-out property <int> request-number;
+    private property <[int]> return-to: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    // No control has the focus. Rust answers (see `focus.rs`).
+    pure callback lost() -> bool;
+
+    public function enter(next: int) {
+        if (next > self.layer) { self.return-to[self.layer] = self.active-id; }
+        self.layer = next;
+        self.active-id = 0;
+    }
+    public function restore(previous: int) {
+        self.layer = previous;
+        self.requested-id = self.return-to[previous];
+        self.request-number += 1;
+    }
+}
+
+export component FocusBookmark inherits Rectangle {
+    in property <bool> focused;
+    callback restore();
+    private property <int> token;
+    private property <int> request-number: FocusHistory.request-number;
+    width: 0px;
+    height: 0px;
+
+    public function remember() {
+        if (root.token == 0) {
+            FocusHistory.next-id += 1;
+            root.token = FocusHistory.next-id;
+        }
+        FocusHistory.active-id = root.token;
+    }
+    changed focused => { if (root.focused) { root.remember(); } }
+    changed request-number => {
+        if (root.token != 0 && root.token == FocusHistory.requested-id) { root.restore(); }
+    }
+}
+
+// A button, framed in the light scheme unless it is an accent button, which its fill shows.
+export component Button {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <int> layer;
+    private property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
+    // The label a screen reader reads out, when it is not `text`: a button whose label is drawn
+    // over it has none (see `ElidedButton`).
+    in property <string> screen-reader-label: root.text;
+    out property <bool> pressed: inner.pressed;
+    out property <bool> has-focus: inner.has-focus;
+    // Whether Fluent draws its focus ring, which it does when it has the focus and is enabled.
+    private property <bool> focus-ring: root.has-focus && root.interactive;
+
+    callback clicked;
+
+    // The limits and stretch the standard widget sets on itself, which a widget filling its
+    // parent does not pass on to it.
+    min-width: inner.min-width;
+    min-height: inner.min-height;
+    horizontal-stretch: inner.horizontal-stretch;
+    vertical-stretch: inner.vertical-stretch;
+    forward-focus: inner;
+    bookmark := FocusBookmark {
+        focused: root.has-focus;
+        restore => { if (root.interactive) { inner.focus(); } }
+    }
+
+    inner := StdButton {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        primary: root.primary;
+        enabled: root.interactive;
+        accessible-label: root.screen-reader-label;
+        clicked => {
+            bookmark.remember();
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        border-width: Theme.dark || root.primary || root.focus-ring ? 0 : 1px;
+        border-color: root.interactive ? Theme.control-border : Theme.control-border-disabled;
+    }
+}
+
+// A check box whose box is framed in the light scheme while it is unchecked (a checked one is
+// filled with the accent colour). The frame is two pixels wide and darker than the other
+// controls', as the box is small, and lies over Fluent's box: 18 pixels square, at the left,
+// centred.
+export component CheckBox {
+    in property <string> text;
+    in property <string> screen-reader-label: root.text;
+    in property <bool> enabled: true;
+    in property <int> layer;
+    private property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
+    in-out property <bool> checked <=> inner.checked;
+    out property <bool> has-focus: inner.has-focus;
+    // Whether Fluent draws its focus ring (see `Button`), around the box and its label.
+    private property <bool> focus-ring: root.has-focus && root.interactive;
+
+    callback toggled;
+
+    // The limit the standard widget sets on itself (see `Button`).
+    min-height: inner.min-height;
+    forward-focus: inner;
+    bookmark := FocusBookmark {
+        focused: root.has-focus;
+        restore => { if (root.interactive) { inner.focus(); } }
+    }
+
+    inner := StdCheckBox {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        accessible-label: root.screen-reader-label;
+        enabled: root.interactive;
+        toggled => {
+            root.toggled();
+        }
+    }
+
+    Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 2px;
+        border-width: Theme.dark || root.checked || root.focus-ring ? 0 : 2px;
+        border-color: root.interactive ? Theme.check-border : Theme.control-border-disabled;
+    }
+}
+
+// A text field, framed in the light scheme: in the accent colour while it has the focus (above
+// Fluent's own accent line along its bottom).
+export component LineEdit {
+    in property <string> placeholder-text;
+    in property <bool> password: false;
+    in property <bool> enabled: true;
+    in property <int> layer;
+    private property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
+    in-out property <string> text <=> inner.text;
+    out property <bool> has-focus: inner.has-focus;
+
+    callback edited(text: string);
+    // Enter was pressed in the field.
+    callback accepted();
+
+    // The limits and stretch the standard widget sets on itself (see `Button`).
+    min-width: inner.min-width;
+    min-height: inner.min-height;
+    horizontal-stretch: inner.horizontal-stretch;
+    vertical-stretch: inner.vertical-stretch;
+    forward-focus: inner;
+    bookmark := FocusBookmark {
+        focused: root.has-focus;
+        restore => { if (root.interactive) { inner.focus(); } }
+    }
+
+    inner := StdLineEdit {
+        width: 100%;
+        height: 100%;
+        placeholder-text: root.placeholder-text;
+        input-type: root.password ? InputType.password : InputType.text;
+        enabled: root.interactive;
+        edited(text) => {
+            root.edited(text);
+        }
+        accepted => { root.accepted(); }
+    }
+
+    Rectangle {
+        border-radius: 4px;
+        border-width: Theme.dark ? 0 : 1px;
+        border-color: !root.interactive ? Theme.control-border-disabled
+            : root.has-focus ? Palette.accent-background : Theme.control-border;
+    }
+}
+
+// A list box, framed in the light scheme.
+export component ComboBox {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    in property <int> layer;
+    private property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
+    // At least as wide as its widest choice, so that every choice shows whole, whichever is
+    // chosen; otherwise Fluent's own width, which cuts a long choice short with "…".
+    in property <bool> fit-widest: false;
+    in-out property <int> current-index <=> inner.current-index;
+    out property <bool> has-focus: inner.has-focus;
+    // Whether Fluent draws its focus ring (see `Button`).
+    private property <bool> focus-ring: root.has-focus && root.interactive;
+
+    callback selected();
+
+    // The limits and stretch the standard widget sets on itself (see `Button`), and for
+    // `fit-widest` the widest choice with Fluent's 11 px insets, its 8 px gap and 12 px arrow
+    // around it (and 2 px to spare, so rounding never cuts it short).
+    min-width: root.fit-widest ? max(inner.min-width, widest.preferred-width + 44px)
+        : inner.min-width;
+    // The standard widget's preferred size, never one taken from the measured choices below.
+    preferred-width: inner.preferred-width;
+    preferred-height: inner.preferred-height;
+    min-height: inner.min-height;
+    horizontal-stretch: inner.horizontal-stretch;
+    vertical-stretch: inner.vertical-stretch;
+    forward-focus: inner;
+    bookmark := FocusBookmark {
+        focused: root.has-focus;
+        restore => { if (root.interactive) { inner.focus(); } }
+    }
+
+    inner := ListBox {
+        width: 100%;
+        height: 100%;
+        model: root.model;
+        enabled: root.interactive;
+        selected => {
+            root.selected();
+        }
+    }
+
+    Rectangle {
+        border-radius: 3px;
+        border-width: Theme.dark || root.focus-ring ? 0 : 1px;
+        border-color: root.interactive ? Theme.control-border : Theme.control-border-disabled;
+    }
+
+    // Every choice, in the font the list box shows its choice in, never drawn: the width of the
+    // widest is the layout's preferred width (see `fit-widest`). The empty box around it keeps
+    // the choices from sizing the list box itself.
+    Rectangle {
+        width: 0px;
+        height: 0px;
+        clip: true;
+
+        widest := VerticalLayout {
+            visible: false;
+            for choice in root.model: Text {
+                text: choice;
+            }
+        }
+    }
+}
+
+// The frame of a dialog or of an information page.
+export component Card inherits Rectangle {
+    background: Theme.bg-surface;
+    border-radius: Theme.radius-lg;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+}
+
+// Full-window dimmer for modal dialogs. The TouchArea swallows every click that misses the
+// dialog, so nothing behind it can be used while it is open.
+export component ModalScrim inherits Rectangle {
+    in property <bool> covered;
+    in property <int> layer;
+    in property <int> refocus-request;
+    // Information panels also return from a child dialog without highlighting
+    // the button that opened it. Other dialogs retain their previous target.
+    in property <bool> restore-control: true;
+    callback focus-start();
+    // Esc: what the button that closes the dialog without doing anything else does.
+    callback dismiss();
+    focus-start => { scope.focus(); }
+    changed covered => {
+        if (!root.covered) {
+            if (root.restore-control) { FocusHistory.restore(root.layer); }
+            else { FocusHistory.enter(root.layer); }
+            root.focus-start();
+        }
+    }
+    changed refocus-request => {
+        if (!root.covered) { root.focus-start(); }
+    }
+    background: Theme.scrim;
+    width: 100%;
+    height: 100%;
+
+    TouchArea {
+        // Clicking the dimmed area keeps focus inside the dialog.
+        clicked => {
+            scope.focus();
+        }
+        // The mouse wheel over the dimmed area (or over a part of the dialog that does not
+        // scroll) must not scroll the view behind the dialog.
+        scroll-event(event) => {
+            return accept;
+        }
+    }
+
+    // The control with the focus can go away, and Esc and Tab have to work without it.
+    Timer {
+        interval: 100ms;
+        running: !root.covered;
+        triggered => { if (FocusHistory.lost()) { scope.focus(); } }
+    }
+
+    // Block background text fields while a higher dialog is visible.
+    scope := FocusScope {
+        enabled: !root.covered;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (root.covered) { return accept; }
+            return reject;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+        @children
+    }
+
+    init => {
+        if (!root.covered) {
+            FocusHistory.enter(root.layer);
+            root.focus-start();
+        }
+    }
+}
+
+// A button whose label is cut short with "…" when the button is narrower than the label; a
+// standard Button is always at least as wide as its whole label. The libraries in the sidebar
+// use it, as their names are folder names of any length: a long one made the list wider than
+// the sidebar, pushing the remove buttons out of sight. The label is drawn over an unlabelled
+// standard Button (text takes no clicks), in the Fluent style's label colours for the scheme in
+// use (see `Theme`).
+export component ElidedButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+
+    callback clicked();
+
+    min-width: 32px;
+    min-height: 32px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+
+    button := Button {
+        width: 100%;
+        height: 100%;
+        primary: root.primary;
+        enabled: root.enabled;
+        screen-reader-label: root.text;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        color: !root.enabled ? (root.primary ? Theme.label-disabled-accent : Theme.label-disabled)
+            : button.pressed ? (root.primary ? Theme.label-pressed-accent : Theme.label-pressed)
+            : root.primary ? Palette.accent-foreground : Palette.control-foreground;
+        accessible-role: none;
+    }
+}
+
+// A chevron: pointing right when closed, down when open.
+export component Chevron inherits VerticalLayout {
+    in property <bool> open;
+    in property <length> size: 10px;
+    alignment: center;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: Theme.text-secondary;
+        stroke-width: 1.6px;
+        commands: root.open ? "M 2 3.5 L 5 6.5 L 8 3.5" : "M 3.5 2 L 6.5 5 L 3.5 8";
+    }
+}
+
+// Focus and accessibility for controls whose visual content is custom drawn.
+export component ActionFocus inherits FocusScope {
+    // Sidebar nodes, section headings and shelf covers live in the main workspace.
+    enabled: FocusHistory.layer == 0;
+    accessible-enabled: root.enabled;
+    in property <string> label;
+    callback activate();
+    FocusBookmark {
+        focused: root.has-focus;
+        restore => { root.focus(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.enabled) { root.activate(); } }
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") {
+            root.activate();
+            return accept;
+        }
+        return reject;
+    }
+}
+
+// Shown only where a rating exists (callers use `if rating != ""`), so an absent rating leaves
+// no empty gap in the row.
+export component RatingBadge inherits Rectangle {
+    in property <string> rating;
+    background: Theme.bg-badge;
+    border-radius: Theme.radius-sm;
+    height: 22px;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        alignment: center;
+        Text {
+            text: "★ " + root.rating;
+            color: Theme.text-gold;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Other scores beside IMDb's rating, for example "RT 83%" and "MC 73".
+export component ScoreBadge inherits Rectangle {
+    in property <string> text;
+    background: Theme.bg-badge;
+    border-radius: Theme.radius-sm;
+    height: 22px;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Settings tabs wrap. A series reserves a single line and keeps the
+// selected season visible even after a resize.
+export component TabRow inherits Rectangle {
+    in property <int> layer;
+    in property <[string]> tabs;
+    in property <int> selected;
+
+    callback chosen(int);
+
+    in property <length> tab-width: 96px;
+    out property <length> tab-height: 30px;
+    property <length> gap: 6px;
+    in property <bool> single-line: false;
+    private property <length> arrow-width: 38px;
+    private property <bool> overflow-tabs: single-line && tabs.length * (tab-width + gap) > self.width + gap;
+    private property <length> inset: overflow-tabs ? arrow-width + gap : 0px;
+    property <int> per-line: max(1, floor((self.width - 2 * self.inset + self.gap) / (self.tab-width + self.gap)));
+    property <int> lines: single-line ? 1 : ceil(self.tabs.length / self.per-line);
+    private property <int> shown: single-line ? min(per-line, tabs.length) : tabs.length;
+    private property <int> first: !overflow-tabs ? 0
+        : min(tabs.length - shown, floor(max(0, selected) / per-line) * per-line);
+
+    height: max(0px, self.lines * (self.tab-height + self.gap) - self.gap);
+
+    forward-focus: tab-keys;
+    if root.overflow-tabs: Button {
+        layer: root.layer;
+        x: 0px;
+        width: root.arrow-width;
+        height: root.tab-height;
+        text: "‹";
+        screen-reader-label: "Previous season";
+        enabled: root.selected > 0;
+        clicked => { root.chosen(root.selected - 1); }
+        Tooltip { text: @markdown("Previous season"); }
+    }
+    tab-keys := FocusScope {
+        enabled: root.tabs.length > 0 && FocusHistory.layer == root.layer;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && root.selected > 0) {
+                root.chosen(root.selected - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.selected + 1 < root.tabs.length) {
+                root.chosen(root.selected + 1);
+                return accept;
+            }
+            return reject;
+        }
+        FocusBookmark {
+            focused: tab-keys.has-focus;
+            restore => { tab-keys.focus(); }
+        }
+        accessible-role: tab-list;
+        accessible-label: root.selected >= 0 && root.selected < root.tabs.length ? root.tabs[root.selected] : "";
+        for slot in root.shown: Rectangle {
+            private property <int> index: root.first + slot;
+            private property <string> label: root.tabs[self.index];
+            x: root.inset + mod(slot, root.per-line) * (root.tab-width + root.gap);
+            y: floor(slot / root.per-line) * (root.tab-height + root.gap);
+            width: root.tab-width;
+            height: root.tab-height;
+            border-radius: Theme.radius-sm;
+            border-width: index == root.selected && tab-keys.has-focus ? 3px : 1px;
+            // Framed as a button is in the light scheme (see `Button`).
+            border-color: index == root.selected ? Theme.text-accent
+                : Theme.dark ? Theme.border-subtle : Theme.control-border;
+            background: index == root.selected ? Theme.bg-accent-subtle : touch.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+            accessible-role: tab;
+            accessible-label: label;
+            accessible-item-selected: index == root.selected;
+            accessible-enabled: tab-keys.enabled;
+            accessible-action-default => { if (tab-keys.enabled) { root.chosen(index); } }
+
+            Text {
+                text: label;
+                color: index == root.selected ? Theme.text-accent : Theme.text-secondary;
+                font-size: 12px;
+                font-weight: index == root.selected ? 700 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.single-line: Tooltip { text: @markdown("\{label}"); }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    tab-keys.focus();
+                    root.chosen(index);
+                }
+            }
+        }
+    }
+    if root.overflow-tabs: Button {
+        layer: root.layer;
+        x: root.width - root.arrow-width;
+        width: root.arrow-width;
+        height: root.tab-height;
+        text: "›";
+        screen-reader-label: "Next season";
+        enabled: root.selected + 1 < root.tabs.length;
+        clicked => { root.chosen(root.selected + 1); }
+        Tooltip { text: @markdown("Next season"); }
+    }
+}

@@ -1,0 +1,413 @@
+import { HorizontalBox, ProgressIndicator, VerticalBox } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit } from "../Controls/common.slint";
+import { ListView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { CoversData, ShelfMetrics, ShelfRowView } from "covers.slint";
+import { ImdbData, RatingActions } from "imdb_search.slint";
+import { LibraryData } from "library.slint";
+import { CatalogRow, CatalogRowView } from "rows.slint";
+import { ScanData } from "scan.slint";
+
+// A genre in the sidebar, under Movies or Television, with how many movies or series it has.
+export struct GenreEntry {
+    genre: string,
+    count: int,
+}
+
+export global BrowseData {
+    in-out property <[CatalogRow]> rows: [];
+    // The shelf view (covers grouped by genre, as in a video store) or the list; the choice is
+    // remembered in settings. Rust fills only the shown view's model.
+    in-out property <bool> shelf-view: true;
+    out property <bool> showing-shelf: self.shelf-view && !self.missing-ratings-view;
+
+    in-out property <string> query: "";
+    // Tabs 1/2 select a movie/TV genre, 5/6 select All. Other views are
+    // Unmatched (4), Continue Watching (7), Missing Ratings (9) or nothing (0).
+    // A search spans the whole library without discarding the selection.
+    in-out property <int> tab: 0;
+    in-out property <string> genre: "";
+    // Filter 0 is the top level, 1 Unwatched, 2 Watched, 3 Recently Added.
+    // Expansion is independent of the choice of All or a genre.
+    in-out property <int> filter: 0;
+    in-out property <int> group: 0;
+    in-out property <[GenreEntry]> movie-genres: [];
+    in-out property <[GenreEntry]> tv-genres: [];
+    in-out property <bool> movies-open: false;
+    in-out property <bool> tv-open: false;
+    in-out property <[GenreEntry]> unwatched-movie-genres: [];
+    in-out property <[GenreEntry]> unwatched-tv-genres: [];
+    in-out property <int> unwatched-movie-count: 0;
+    in-out property <int> unwatched-tv-count: 0;
+    in-out property <int> unwatched-section: 0;
+    in-out property <[GenreEntry]> watched-movie-genres: [];
+    in-out property <[GenreEntry]> watched-tv-genres: [];
+    in-out property <int> watched-movie-count: 0;
+    in-out property <int> watched-tv-count: 0;
+    in-out property <int> watched-section: 0;
+    in-out property <[GenreEntry]> recent-movie-genres: [];
+    in-out property <[GenreEntry]> recent-tv-genres: [];
+    in-out property <int> recent-movie-count: 0;
+    in-out property <int> recent-tv-count: 0;
+    in-out property <int> recent-section: 0;
+    // The expanded media branch is independent of the active results.
+    // Keep these counts in step with the rows Browse can actually offer.
+    out property <int> branch-section: self.group == 1 ? self.unwatched-section
+        : self.group == 2 ? self.watched-section
+        : self.group == 3 ? self.recent-section
+        : self.movies-open ? 1 : self.tv-open ? 2 : 0;
+    out property <bool> movie-branch: self.branch-section == 1;
+    out property <int> branch-count: self.group == 1
+        ? (self.movie-branch ? self.unwatched-movie-count : self.unwatched-tv-count)
+        : self.group == 2 ? (self.movie-branch ? self.watched-movie-count : self.watched-tv-count)
+        : self.group == 3 ? (self.movie-branch ? self.recent-movie-count : self.recent-tv-count)
+        : (self.movie-branch ? self.movie-count : self.series-count);
+    out property <int> selected-section: self.tab == 1 || self.tab == 5 ? 1
+        : self.tab == 2 || self.tab == 6 ? 2 : 0;
+    out property <bool> selection-open: self.selected-section != 0
+        && self.selected-section == self.branch-section && self.filter == self.group;
+    in-out property <length> selection-scroll;
+    in-out property <length> selection-bottom;
+    out property <bool> showing-branch: self.title == "" || self.selection-open;
+    out property <string> empty-branch-title: self.searching || !self.showing-branch
+        || self.branch-section == 0 || self.branch-count != 0 ? ""
+        : self.group == 3 ? (self.movie-branch
+            ? "No movies added in the last 30 days" : "No episodes added in the last 30 days")
+        : self.movie-branch && self.movie-count == 0 ? "No movies in this library"
+        : !self.movie-branch && self.series-count == 0 ? "No TV shows in this library"
+        : self.group == 1 ? (self.movie-branch ? "All movies are watched" : "All episodes are watched")
+        : self.movie-branch ? "No movies watched yet" : "No episodes watched yet";
+    // What the view shows, above it: "Movies › Action", "Unwatched › Television › Comedy",
+    // "Search results", "Unmatched"; empty until a genre is chosen.
+    in-out property <string> title: "";
+    in property <bool> searching;
+    in-out property <int> sort: 0; // 0=Title A-Z, 1=Title Z-A, 2=Year Newest, 3=Year Oldest, 4=IMDb Rating
+    in-out property <int> total: 0;
+    in-out property <int> shown: 0;
+    // What a library with no videos says of the files KinoChest finds (set by Rust, which knows
+    // how many extensions it reads).
+    in property <string> supported-files: "";
+
+    // Browse counts and empty states
+    in-out property <int> movie-count: 0;
+    in-out property <int> series-count: 0;
+    in-out property <int> episode-count: 0;
+    in-out property <int> unmatched-count: 0;
+    in property <int> missing-rating-count;
+    in property <string> rating-summary;
+    in property <bool> ratings-searchable;
+    in property <bool> ratings-matchable;
+    out property <bool> missing-ratings-view: self.tab == 9 && !self.searching;
+    in property <string> unmatched-summary;
+    in property <bool> unmatched-searchable;
+    out property <bool> unmatched-view: self.tab == 4 && !self.searching;
+    // Show the same action on the movie and television Unsorted shelves.
+    in property <bool> unsorted-movies-view;
+    // The TV series partly watched (Continue Watching).
+    in-out property <int> partly-watched-count: 0;
+
+    // Surprise Me: a random pick of what is next to watch among the titles the view shows.
+    callback surprise();
+    callback updated();
+    // The search text changed; Rust applies it once typing pauses.
+    callback search-edited();
+    // The List / Shelf switch was used; Rust remembers the choice.
+    callback view-switched(bool);
+
+    // Clearing a search returns to the selected shelf, including its
+    // expanded heading and media type, even after inspecting other groups.
+    public function return-to-selection() {
+        if (self.query == "" && self.selected-section != 0 && !self.selection-open) {
+            self.group = self.filter;
+            self.movies-open = self.group == 0 && self.selected-section == 1;
+            self.tv-open = self.group == 0 && self.selected-section == 2;
+            if (self.group == 1) { self.unwatched-section = self.selected-section; }
+            if (self.group == 2) { self.watched-section = self.selected-section; }
+            if (self.group == 3) { self.recent-section = self.selected-section; }
+        }
+    }
+}
+
+// The toolbar, what the view shows, and the titles themselves on the shelves or in the list.
+export component BrowsePage inherits VerticalBox {
+    // No dialog covers the page.
+    in property <bool> in-front;
+    in property <bool> ratings-enabled;
+    in property <bool> unsorted-enabled;
+    // Covers per shelf line, from the shelf list's width; Rust lays the lines out to match.
+    out property <int> shelf-columns: max(1, floor((shelf-list.visible-width - ShelfMetrics.indent + ShelfMetrics.gap) / (ShelfMetrics.cover-width + ShelfMetrics.gap)));
+    changed shelf-columns => {
+        CoversData.columns-changed(root.shelf-columns);
+    }
+    // Nothing to show in the view on screen.
+    private property <bool> view-empty: BrowseData.showing-shelf ? CoversData.lines.length == 0 : BrowseData.rows.length == 0;
+
+    public function focus-search() {
+        search-field.focus();
+    }
+
+    // A new view, search, or sort order starts at the top of the list. Public so that Rust can
+    // run it once typing in the search box pauses (see `search-edited`).
+    public function apply-filters() {
+        root.reset-scroll();
+        BrowseData.updated();
+    }
+
+    // A committed library switch or a background refresh can already be
+    // rebuilding the models. Reset both views without re-entering Rust.
+    public function reset-scroll() {
+        catalog-list.content-y = 0;
+        shelf-list.content-y = 0;
+        BrowseData.return-to-selection();
+    }
+
+    function switch-view(shelf: bool) {
+        if (BrowseData.shelf-view != shelf) {
+            BrowseData.shelf-view = shelf;
+            BrowseData.view-switched(shelf);
+            root.apply-filters();
+        }
+    }
+
+    padding: 18px;
+    spacing: 12px;
+
+    // Top Action & Search Toolbar
+    HorizontalBox {
+        spacing: 8px;
+        padding: 0px;
+
+        search-field := LineEdit {
+            // Leave room for the clear control at the minimum window width.
+            min-width: 110px;
+            placeholder-text: "Search titles, genres or filenames…";
+            text <=> BrowseData.query;
+            edited(value) => {
+                // Clear immediately. The normal typing delay would leave
+                // the old results and their actions live for another click.
+                if (value == "") { root.apply-filters(); }
+                else { BrowseData.search-edited(); }
+            }
+            height: 36px;
+            horizontal-stretch: 1;
+        }
+
+        // Fluent shows its own × only while the field has focus.
+        // Keep a single clear target at the same end of the toolbar.
+        if BrowseData.query != "" && !search-field.has-focus: Button {
+            width: 32px;
+            height: 36px;
+            text: "×";
+            screen-reader-label: "Clear search";
+            Tooltip { text: @markdown("Clear search"); }
+            clicked => {
+                BrowseData.query = "";
+                root.apply-filters();
+                search-field.focus();
+            }
+        }
+
+        // The rating checklist always shows episode files. Keep the
+        // normal shelf or list preference for the other views.
+        if !BrowseData.missing-ratings-view: HorizontalLayout {
+            spacing: 4px;
+            Button {
+                text: "Shelf";
+                primary: BrowseData.shelf-view;
+                height: 36px;
+                clicked => {
+                    root.switch-view(true);
+                }
+            }
+            Button {
+                text: "List";
+                primary: !BrowseData.shelf-view;
+                height: 36px;
+                clicked => {
+                    root.switch-view(false);
+                }
+            }
+        }
+
+        ComboBox {
+            width: 155px;
+            height: 36px;
+            model: ["Title (A–Z)", "Title (Z–A)", "Year (Newest)", "Year (Oldest)", "IMDb Rating"];
+            current-index <=> BrowseData.sort;
+            selected => {
+                root.apply-filters();
+            }
+        }
+
+        if !BrowseData.missing-ratings-view: Button {
+            text: "Surprise Me";
+            // Watched contains no unwatched choices. A whole-library
+            // search can still offer one while that branch is open.
+            enabled: LibraryData.opened && BrowseData.shown > 0
+                && (BrowseData.searching || BrowseData.filter != 2);
+            height: 36px;
+            clicked => {
+                BrowseData.surprise();
+            }
+        }
+
+        if !ScanData.running: Button {
+            text: "Rescan";
+            primary: true;
+            enabled: LibraryData.opened;
+            height: 36px;
+            clicked => {
+                ScanData.rescan();
+            }
+        }
+
+        if ScanData.running: Button {
+            text: "Cancel";
+            height: 36px;
+            clicked => {
+                ScanData.cancel();
+            }
+        }
+    }
+
+    // A library being opened or scanned, under the toolbar and only meanwhile (the Add
+    // Library popup has its own while it follows one).
+    if (ScanData.running || LibraryData.loading)
+        && !(ScanData.shown && ScanData.stage == 2): ProgressIndicator {
+        height: 6px;
+        progress: ScanData.progress;
+        indeterminate: !ScanData.running;
+    }
+
+    // What is shown ("Movies › Action", a search, Unwatched) and how much of the library.
+    if BrowseData.total > 0 && BrowseData.title != "": HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: BrowseData.title;
+            color: Theme.text-primary;
+            font-size: 17px;
+            font-weight: 800;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: BrowseData.missing-ratings-view ? BrowseData.rating-summary
+                : BrowseData.unmatched-view ? BrowseData.unmatched-summary
+                : "Showing " + BrowseData.shown + " of " + BrowseData.total
+                    + (BrowseData.total == 1 ? " video" : " videos");
+            color: Theme.text-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            wrap: BrowseData.missing-ratings-view ? TextWrap.word-wrap : TextWrap.no-wrap;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if BrowseData.missing-ratings-view && (BrowseData.ratings-searchable || BrowseData.ratings-matchable || ImdbData.busy): RatingActions {
+            active: ImdbData.busy;
+            checking: ImdbData.checking;
+            searchable: BrowseData.ratings-searchable;
+            matchable: BrowseData.ratings-matchable;
+            enabled: root.in-front && root.ratings-enabled;
+            clicked(check) => { ImdbData.toggle-ratings(check); }
+        }
+        if BrowseData.unmatched-view && BrowseData.unmatched-searchable: Button {
+            text: ImdbData.matches-active ? "Cancel Match Search" : "Find Unmatched…";
+            primary: !ImdbData.matches-active;
+            height: 32px;
+            enabled: root.in-front && (ImdbData.matches-active || ImdbData.can-search);
+            clicked => {
+                if (ImdbData.matches-active) { ImdbData.cancel(); }
+                else { ImdbData.find-matches(); }
+            }
+        }
+        if BrowseData.unsorted-movies-view && !BrowseData.searching: Button {
+            text: ImdbData.unsorted-label;
+            primary: !ImdbData.unsorted-active;
+            height: 32px;
+            enabled: root.unsorted-enabled;
+            clicked => { ImdbData.toggle-unsorted(); }
+        }
+    }
+
+    // What an empty view is waiting for. While the scan popup shows a library being
+    // added, it says it there instead ("Scanning this library…" and such).
+    if root.view-empty && !ScanData.shown: Rectangle {
+        background: Theme.bg-surface;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        height: 120px;
+
+        VerticalBox {
+            alignment: center;
+            spacing: 6px;
+            Text {
+                text: !LibraryData.opened ? (LibraryData.loading ? "Opening library…" : "No library selected")
+                    : BrowseData.total == 0
+                        ? (ScanData.running ? "Scanning this library…" : "No video files found in this library")
+                        : BrowseData.empty-branch-title != "" ? BrowseData.empty-branch-title
+                        : BrowseData.title == "" ? (BrowseData.branch-section != 0 ? "Choose All or a genre" : "Choose Movies or Television")
+                        : BrowseData.searching ? "No videos match the search"
+                        : BrowseData.missing-ratings-view ? (BrowseData.episode-count == 0 ? "No TV episodes in this library" : "Every episode has a rating")
+                        : BrowseData.tab == 4 ? "Every video is matched"
+                        : BrowseData.tab == 7 ? "No show is partly watched"
+                        : BrowseData.filter == 3 ? (BrowseData.tab == 1 || BrowseData.tab == 5
+                            ? "No movies added here in the last 30 days" : "No episodes added here in the last 30 days")
+                        : BrowseData.filter == 1 ? "Everything here is watched"
+                        : BrowseData.filter == 2 ? "Nothing here is watched"
+                        : "No videos in this genre";
+                color: Theme.text-primary;
+                font-size: 15px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: !LibraryData.opened ? (LibraryData.loading ? "Reading its catalogue in the background." : "Use Library → Add Library… or '+ Add' in the sidebar to choose a video folder.")
+                    : BrowseData.total == 0
+                        ? BrowseData.supported-files
+                        : BrowseData.empty-branch-title != "" ? "Choose another section in Browse or search the whole library."
+                        : BrowseData.title == "" ? "Open Movies or Television in Browse, Unwatched, Watched or Recently Added, then choose All or a genre."
+                        : BrowseData.searching ? "Try a show title, episode title or filename, or clear the search."
+                        : BrowseData.tab == 7 && BrowseData.episode-count > 0
+                            ? "Shows appear here when you’ve watched some of their episodes and have more to watch."
+                        : (BrowseData.unmatched-view || BrowseData.missing-ratings-view || BrowseData.tab == 7)
+                            ? "Choose Movies or Television to browse your library."
+                        : "Choose another genre in the sidebar.";
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // The view on screen. Both lists stay in place (one hidden) so either can be scrolled
+    // back to the top; the hidden one's model is empty, so it instantiates nothing.
+    Rectangle {
+        vertical-stretch: 1;
+
+        // Movies and TV series (a row each) in one virtualised list: only the rows on
+        // screen are instantiated, so a library of thousands of videos stays responsive.
+        catalog-list := ListView {
+            width: parent.width;
+            height: parent.height;
+            visible: !BrowseData.showing-shelf;
+            for item in BrowseData.rows: CatalogRowView {
+                entry: item;
+            }
+        }
+
+        // A genre's covers, line by line, or for a search and Unmatched an outline
+        // (Movies › genres, Television › genres): one virtualised entry per heading or line
+        // of covers, so only the entries on screen are instantiated, and only their covers
+        // ask for posters.
+        shelf-list := ListView {
+            width: parent.width;
+            height: parent.height;
+            visible: BrowseData.showing-shelf;
+            for line in CoversData.lines: ShelfRowView {
+                line: line;
+            }
+        }
+    }
+}

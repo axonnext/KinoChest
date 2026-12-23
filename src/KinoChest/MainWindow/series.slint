@@ -1,0 +1,340 @@
+import { Button, Card, ComboBox, FocusHistory, ModalScrim, RatingBadge, TabRow } from "../Controls/common.slint";
+import { ListView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { PosterArt } from "covers.slint";
+import { DetailsData, InfoGenre, InfoLine, InfoTitle } from "details.slint";
+import { ImdbData, RatingActions } from "imdb_search.slint";
+import { ItemActions } from "menus.slint";
+import { ReadingPane } from "paging.slint";
+import { CatalogRow, EpisodeRow } from "rows.slint";
+import { TechnicalCard, TechnicalInfo } from "technical.slint";
+
+export struct SeriesPanelState {
+    visible: bool,
+    cover-key: string,
+    title: string,
+    tooltip: string,
+    // "2008 - 2013 · 62 episodes · 12 watched"
+    subtitle: string,
+    genre: string,
+    // What the series is about ("" until it is known).
+    plot: string,
+    // IMDb's rating of the whole series ("" until it is known).
+    imdb-rating: string,
+    // Based on the episode badges in the selected tab only.
+    missing-episode-ratings: bool,
+    ratings-searchable: bool,
+    ratings-matchable: bool,
+    // The tabs show missing counts alongside stable season names.
+    tab-labels: [string],
+    imdb-url: string,
+    // "Series Info": the series' page on TVDb, else on IMDb, else on TMDB.
+    link-label: string,
+    poster: image,
+    has-poster: bool,
+    shelf-options: [string],
+    shelf-index: int,
+    // One entry per season in the library ("Specials", "Season 1", …, or "Episodes" for files
+    // numbered without a season), and the one whose episodes are listed.
+    tabs: [string],
+    tab-index: int,
+    // Mark Season is greyed out once the entire selected season is watched.
+    season-watched: bool,
+}
+
+export global SeriesData {
+    // A series opened from its cover or its row in the list, and its episodes.
+    in-out property <SeriesPanelState> state;
+    in-out property <[CatalogRow]> rows: [];
+    in-out property <TechnicalInfo> technical;
+    in-out property <string> selected-file;
+    // One request per opening. Scrolling never selects a file for inspection.
+    in-out property <int> reveal-row: -1;
+    callback file-chosen();
+    callback closed();
+    // A shelf was chosen in the series panel's chooser (cover key, choice).
+    callback shelf-chosen(string, int);
+    // A season's tab was chosen in the series panel (its index in the panel's tabs).
+    callback tab-chosen(int);
+    // Mark Season N as Watched in the series panel: the chosen tab's episodes.
+    callback season-watched();
+
+    public function select-file(key: string) {
+        // A second click can retry a temporarily unavailable file. The
+        // reader keeps a pending request until it finishes.
+        if (self.selected-file != key || (key != "" && self.technical.rows.length == 0)) {
+            self.selected-file = key;
+            self.file-chosen();
+        }
+    }
+}
+
+// Series pages keep the controls fixed while the user chooses a season,
+// reads the plot or inspects one episode file.
+component SeriesPanel inherits Card {
+    in property <int> layer;
+    in property <bool> ratings-enabled;
+    private property <SeriesPanelState> state: SeriesData.state;
+
+    changed state => {
+        shelf-box.current-index = root.state.shelf-index;
+    }
+
+    // The poster and actions stay in the same place on every page.
+    private property <length> content-x: 244px;
+    private property <length> content-width: root.width - root.content-x - 16px;
+    // Reserve the same space for the selected file while the list scrolls.
+    private property <length> summary-height: clamp(0.2 * root.height + 42px, 128px, 154px);
+    private property <length> upper-height: root.height - root.summary-height - 24px;
+    private property <bool> compact: root.upper-height < 296px;
+    private property <length> body-y: root.compact ? 70px : 82px;
+    private property <length> body-height: root.upper-height - root.body-y;
+    private property <length> rail-top: min(228px, root.upper-height - (root.has-plot ? 156px : 116px));
+    private property <bool> plot-open: false;
+    private property <string> series-key: root.state.cover-key;
+    changed series-key => { root.plot-open = false; }
+    private property <bool> has-plot: root.state.plot != "";
+    changed has-plot => { if (!root.has-plot) { root.plot-open = false; } }
+
+    Rectangle {
+        x: 232px;
+        y: 16px;
+        width: 1px;
+        height: root.upper-height - 16px;
+        background: Theme.border-subtle;
+    }
+    PosterArt {
+        height: min(180px, root.rail-top - 36px);
+        width: self.height * 2 / 3;
+        x: 118px - self.width / 2;
+        y: 18px;
+        poster: root.state.poster;
+        has-poster: root.state.has-poster;
+        title: root.state.title;
+    }
+    InfoTitle {
+        x: root.content-x;
+        y: root.compact ? 6px : 14px;
+        width: root.content-width;
+        title: root.state.title;
+        tooltip: root.state.tooltip;
+    }
+    HorizontalLayout {
+        x: root.content-x;
+        width: root.content-width;
+        y: root.compact ? 39px : 48px;
+        height: 22px;
+        spacing: 10px;
+        if root.state.imdb-rating != "": RatingBadge {
+            rating: root.state.imdb-rating;
+            Tooltip { text: @markdown("IMDb series rating"); }
+        }
+        InfoLine {
+            text: root.state.subtitle;
+            tooltip: root.state.tooltip;
+            horizontal-stretch: 1;
+        }
+        if root.state.genre != "": InfoGenre { genre: root.state.genre; }
+    }
+
+    Text {
+        x: 16px;
+        y: root.rail-top - 18px;
+        text: "Series genre section";
+        color: Theme.text-secondary;
+        font-size: 12px;
+    }
+    shelf-box := ComboBox {
+        x: 16px;
+        y: root.rail-top;
+        width: 204px;
+        height: 32px;
+        layer: root.layer;
+        model: root.state.shelf-options;
+        current-index: root.state.shelf-index;
+        selected => { SeriesData.shelf-chosen(root.state.cover-key, self.current-index); }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 40px;
+        width: 204px;
+        height: 32px;
+        text: root.state.link-label;
+        enabled: root.state.imdb-url != "";
+        clicked => { ItemActions.open-link(root.state.imdb-url); }
+    }
+    if root.has-plot: Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 80px;
+        width: 204px;
+        height: 32px;
+        text: root.plot-open ? "Show Episodes" : "Plot";
+        clicked => { root.plot-open = !root.plot-open; }
+    }
+    TechnicalCard {
+        x: 16px;
+        y: root.upper-height + 8px;
+        width: root.width - 32px;
+        height: root.summary-height;
+        series: true;
+        info: SeriesData.technical;
+    }
+    if root.plot-open: ReadingPane {
+        layer: root.layer;
+        x: root.content-x;
+        y: root.body-y;
+        width: root.content-width;
+        height: root.body-height;
+        text: root.state.plot;
+    }
+    // Keep the list in place while the plot or an episode's info is open.
+    episode-area := Rectangle {
+        x: root.content-x;
+        y: root.body-y;
+        width: root.content-width;
+        height: root.body-height;
+        visible: !root.plot-open;
+
+        property <bool> show-actions: ImdbData.busy || (root.state.missing-episode-ratings
+            && (root.state.ratings-searchable || root.state.ratings-matchable));
+        property <int> season-index: root.state.tab-index;
+        property <string> season-name: self.season-index >= 0 && self.season-index < root.state.tabs.length
+            ? root.state.tabs[self.season-index] : "";
+        // Use the stable season name, not the label with a changing count.
+        function reset-list() {
+            // Stop any wheel motion from the season that was just closed.
+            episodes.ensure-row-visible(0, instant);
+            SeriesData.select-file("");
+        }
+        changed season-name => { self.reset-list(); }
+        // Fresh navigation supplies a reveal row. A change to this show's
+        // folder, year or provider ID can leave the same season open.
+
+        // Let the virtual list acquire its dimensions before positioning it.
+        // Consume the request once, including when the target is near the end.
+        Timer {
+            interval: 1ms;
+            running: SeriesData.reveal-row >= 0 && episodes.visible-height > 0px;
+            triggered => {
+                let row = SeriesData.reveal-row;
+                SeriesData.reveal-row = -1;
+                if (row >= 0 && row < SeriesData.rows.length) {
+                    episodes.ensure-row-visible(row, instant);
+                }
+            }
+        }
+
+        FocusScope {
+            focus-on-tab-navigation: false;
+            focus-on-click: false;
+            enabled: episode-area.visible && FocusHistory.layer == root.layer;
+
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: episode-area.width;
+                height: 32px;
+                spacing: 6px;
+                TabRow {
+                    layer: root.layer;
+                    horizontal-stretch: 1;
+                    single-line: true;
+                    tab-width: 156px;
+                    tabs: root.state.tab-labels;
+                    selected: episode-area.season-index;
+                    chosen(index) => {
+                        SeriesData.reveal-row = -1;
+                        SeriesData.tab-chosen(index);
+                    }
+                }
+                if episode-area.season-name != "": Button {
+                    layer: root.layer;
+                    text: "Mark " + episode-area.season-name + " as Watched";
+                    enabled: !root.state.season-watched;
+                    clicked => { SeriesData.season-watched(); }
+                }
+            }
+
+            if episode-area.show-actions: HorizontalLayout {
+                x: 0px;
+                y: 37px;
+                width: episode-area.width;
+                height: 34px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: ImdbData.busy ? ImdbData.progress : "";
+                    color: Theme.text-accent;
+                    font-size: 12px;
+                    overflow: elide;
+                    if ImdbData.busy && ImdbData.progress != "": Tooltip { text: @markdown("\{ImdbData.progress}"); }
+                }
+                RatingActions {
+                    layer: root.layer;
+                    active: ImdbData.busy;
+                    checking: ImdbData.checking;
+                    searchable: root.state.ratings-searchable;
+                    matchable: root.state.ratings-matchable;
+                    enabled: root.ratings-enabled;
+                    clicked(check) => { ImdbData.toggle-ratings(check); }
+                }
+            }
+
+            Rectangle {
+                x: 0px;
+                y: episode-area.show-actions ? 76px : 37px;
+                width: episode-area.width;
+                height: episode-area.height - self.y;
+                episodes := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-scrollbar-policy: always-off;
+                    property <length> pitch: 60px;
+                    // Leave the actions clear of the scrollbar when it is visible.
+                    property <length> gutter: SeriesData.rows.length * self.pitch > self.visible-height ? 14px : 0px;
+                    for episode in SeriesData.rows: EpisodeRow {
+                        width: episodes.visible-width - episodes.gutter;
+                        height: episodes.pitch;
+                        layer: root.layer;
+                        in-season: true;
+                        entry: episode;
+                        selected: SeriesData.selected-file != "" && SeriesData.selected-file == self.entry.record-key;
+                        select-file(k) => { SeriesData.select-file(k); }
+                    }
+                }
+            }
+        }
+    }
+
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.upper-height - 32px;
+        width: 204px;
+        height: 32px;
+        text: "Close";
+        clicked => { SeriesData.state.visible = false; }
+    }
+}
+
+// A series opened from its cover or its row in the list: every episode of it in the library, with
+// the usual controls. An episode's info page and Fix Match open over it.
+export component SeriesPage inherits ModalScrim {
+    in property <bool> ratings-enabled;
+    restore-control: false;
+    dismiss => { SeriesData.state.visible = false; }
+    layer: 1;
+
+    SeriesPanel {
+        layer: 1;
+        ratings-enabled: root.ratings-enabled;
+        // Keep the selected row for the return trip, but never show its
+        // measurements behind another episode's shorter information page.
+        visible: !DetailsData.state.visible;
+        width: min(root.width - 40px, 1100px);
+        height: min(root.height - 16px, 850px);
+    }
+}

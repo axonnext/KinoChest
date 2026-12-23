@@ -1,0 +1,107 @@
+import { Theme } from "../Controls/theme.slint";
+
+export global StatisticsData {
+    // Library Statistics uses sizes only.
+    in-out property <string> movies-size: "0 B";
+    in-out property <string> television-size: "0 B";
+    in-out property <string> total-size: "0 B";
+}
+
+// Keep labels beside their sizes, including when the window is maximised.
+component StorageFigure inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> total: false;
+    private property <length> inset: max(12px, (self.width - 204px) / 2);
+    padding-left: root.inset;
+    padding-right: root.inset;
+    spacing: 8px;
+    Text {
+        text: root.label;
+        color: root.total ? Theme.text-primary : Theme.text-secondary;
+        font-size: root.total ? 14px : 12px;
+        font-weight: root.total ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Text {
+        text: root.value;
+        color: root.total ? Theme.text-accent : Theme.text-primary;
+        font-size: root.total ? 16px : 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+}
+
+// Library Statistics, along the bottom of the window.
+export component StatisticsBar inherits Rectangle {
+    private property <length> heading-width: 130px;
+    height: 46px;
+    background: Theme.bg-sidebar;
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.border-strong;
+    }
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: root.heading-width;
+            HorizontalLayout {
+                alignment: start;
+                padding-left: 17px;
+                spacing: 10px;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    for h[i] in [7, 15, 11]: Rectangle {
+                        x: i * 6px;
+                        y: parent.height - self.height;
+                        width: 4px;
+                        height: h * 1px;
+                        border-radius: 1px;
+                        background: Theme.text-accent;
+                    }
+                }
+                Text {
+                    text: "Library\nStatistics";
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        // The two categories share a column. Their total spans both rows.
+        Rectangle {
+            width: (root.width - root.heading-width) / 2;
+            Rectangle { x: 0px; width: 1px; background: Theme.border-strong; }
+            VerticalLayout {
+                padding-top: 2px;
+                padding-bottom: 2px;
+                spacing: 0px;
+                StorageFigure {
+                    height: (root.height - 4px) / 2;
+                    label: "Movies Size";
+                    value: StatisticsData.movies-size;
+                }
+                StorageFigure {
+                    height: (root.height - 4px) / 2;
+                    label: "Television Size";
+                    value: StatisticsData.television-size;
+                }
+            }
+        }
+        Rectangle {
+            width: (root.width - root.heading-width) / 2;
+            Rectangle { x: 0px; width: 1px; background: Theme.border-strong; }
+            StorageFigure {
+                label: "Total Size";
+                value: StatisticsData.total-size;
+                total: true;
+            }
+        }
+    }
+}

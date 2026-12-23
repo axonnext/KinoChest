@@ -1,0 +1,106 @@
+import { Button } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+import { LibraryData } from "library.slint";
+import { ScanData } from "scan.slint";
+
+// The searches of IMDb's files: for missing episode ratings, for matches, for both at once, and for
+// the genres of unsorted movies. One runs at a time.
+export global ImdbData {
+    in-out property <bool> episodes-active: false;
+    in-out property <bool> matches-active: false;
+    in-out property <bool> combined-active: false;
+    in-out property <bool> unsorted-active: false;
+    in-out property <string> progress;
+    in property <bool> checking: false;
+    out property <bool> busy: self.matches-active || self.episodes-active
+        || self.combined-active || self.unsorted-active;
+    out property <bool> can-search: LibraryData.opened && !ScanData.running && !LibraryData.loading
+        && !LibraryData.catalogue-busy && !self.busy && !self.checking;
+    out property <string> unsorted-label: self.unsorted-active ? "Cancel Sorting" : "Fix Unsorted…";
+    callback find-missing-ratings();
+    callback find-matches();
+    callback find-matches-and-ratings();
+    callback fix-unsorted();
+    callback cancel();
+
+    public function toggle-unsorted() {
+        if (self.unsorted-active) { self.cancel(); }
+        else { self.fix-unsorted(); }
+    }
+    public function toggle-episodes() {
+        if (self.episodes-active) { self.cancel(); }
+        else { self.find-missing-ratings(); }
+    }
+    // The series panel covers the workspace progress message, so it must
+    // also display and cancel a combined ratings and match search.
+    public function toggle-ratings(check-ratings: bool) {
+        if (self.busy) { self.cancel(); }
+        else if (check-ratings) { self.find-missing-ratings(); }
+        else { self.find-matches(); }
+    }
+}
+
+// Matched episodes without a published rating can stay on the checklist.
+// Keep Find Unmatched available alongside the rating check in a mixed list.
+export component RatingActions inherits HorizontalLayout {
+    in property <int> layer;
+    in property <bool> searchable;
+    in property <bool> matchable;
+    in property <bool> active;
+    in property <bool> checking;
+    in property <bool> enabled;
+    callback clicked(bool);
+
+    spacing: 6px;
+    alignment: center;
+    if root.active || root.checking || root.searchable: Button {
+        layer: root.layer;
+        text: root.active ? "Cancel Search"
+            : root.checking ? "Checking IMDb…" : "Find Missing Ratings…";
+        screen-reader-label: root.active ? "Cancel IMDb search"
+            : root.checking ? "Checking IMDb ratings" : "Find missing episode ratings in this library";
+        enabled: root.enabled;
+        primary: root.layer == 0 && !root.active;
+        height: 32px;
+        clicked => { root.clicked(true); }
+    }
+    if !root.active && !root.checking && root.matchable: Button {
+        layer: root.layer;
+        text: "Find Unmatched…";
+        screen-reader-label: "Find unmatched files in this library";
+        enabled: root.enabled;
+        primary: root.layer == 0 && !root.searchable;
+        height: 32px;
+        clicked => { root.clicked(false); }
+    }
+}
+
+// The search stays visible after short status messages have timed out.
+export component SearchProgress inherits Rectangle {
+    height: max(54px, progress-row.preferred-height);
+    background: Theme.bg-surface;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000059;
+    progress-row := HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        Rectangle { width: 3px; border-radius: 2px; background: Theme.text-accent; }
+        Text {
+            text: ImdbData.checking ? "Checking IMDb ratings…" : ImdbData.progress;
+            color: Theme.text-primary;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+        }
+        if ImdbData.busy: Button {
+            text: "Cancel";
+            width: 80px;
+            screen-reader-label: "Cancel IMDb search";
+            clicked => { ImdbData.cancel(); }
+        }
+    }
+}

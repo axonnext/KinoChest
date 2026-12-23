@@ -1,0 +1,328 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, Card, CheckBox, LineEdit, ModalScrim, TabRow } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { ShelfMetrics } from "covers.slint";
+
+export global SettingsData {
+    // The Settings window edits a working copy. Cancel discards the changes
+    // and Save applies them to the saved values.
+    in-out property <bool> shown: false;
+    in-out property <int> session: 0;
+    // Include user edits and changes received from the settings file, even if
+    // an edited field keeps its pending value and the saved value changes underneath.
+    in-out property <int> key-revision: 0;
+    in-out property <string> api-key: "";
+    in-out property <string> tvdb-key: "";
+    in-out property <string> tvdb-pin: "";
+    in-out property <string> tmdb-token: "";
+    in-out property <bool> auto-scan: true;
+    in-out property <bool> ignore-samples: true;
+    in-out property <string> pending-api-key: "";
+    in-out property <string> pending-tvdb-key: "";
+    in-out property <string> pending-tvdb-pin: "";
+    in-out property <string> pending-tmdb-token: "";
+    in-out property <bool> pending-auto-scan: true;
+    in-out property <bool> pending-ignore-samples: true;
+    in-out property <bool> pending-dark-mode: true;
+    in-out property <bool> pending-large-covers: false;
+    // The Settings tab shown: 0 = Keys, 1 = Scanning, 2 = View. Each session starts on Keys.
+    in-out property <int> tab: 0;
+    // OMDb key, TVDb key, TVDb PIN, TMDB token, rescan on startup, ignore extras, dark mode,
+    // large covers.
+    callback save(string, string, string, string, bool, bool, bool, bool);
+    // Import credentials from another keys.axn2 file.
+    callback import-keys();
+
+    public function open() {
+        self.session += 1;
+        self.pending-api-key = self.api-key;
+        self.pending-tvdb-key = self.tvdb-key;
+        self.pending-tvdb-pin = self.tvdb-pin;
+        self.pending-tmdb-token = self.tmdb-token;
+        self.pending-auto-scan = self.auto-scan;
+        self.pending-ignore-samples = self.ignore-samples;
+        self.pending-dark-mode = Theme.dark;
+        self.pending-large-covers = ShelfMetrics.large;
+        self.tab = 0;
+        self.shown = true;
+    }
+}
+
+// The choices kept in `settings.axn2`.
+export component SettingsPage inherits ModalScrim {
+    // A message shown inside the dialog, clear of its buttons.
+    in property <string> status;
+    focus-start => { settings-tabs.focus(); }
+    dismiss => { SettingsData.shown = false; }
+    layer: 4;
+
+    function save() {
+        SettingsData.api-key = SettingsData.pending-api-key;
+        SettingsData.tvdb-key = SettingsData.pending-tvdb-key;
+        SettingsData.tvdb-pin = SettingsData.pending-tvdb-pin;
+        SettingsData.tmdb-token = SettingsData.pending-tmdb-token;
+        SettingsData.auto-scan = SettingsData.pending-auto-scan;
+        SettingsData.ignore-samples = SettingsData.pending-ignore-samples;
+        Theme.apply(SettingsData.pending-dark-mode);
+        SettingsData.shown = false;
+        SettingsData.save(
+            SettingsData.pending-api-key,
+            SettingsData.pending-tvdb-key,
+            SettingsData.pending-tvdb-pin,
+            SettingsData.pending-tmdb-token,
+            SettingsData.pending-auto-scan,
+            SettingsData.pending-ignore-samples,
+            SettingsData.pending-dark-mode,
+            SettingsData.pending-large-covers);
+    }
+
+    Card {
+        width: min(560px, root.width - 32px);
+        height: min(460px, root.height - 38px);
+
+        VerticalBox {
+            padding: 22px;
+            spacing: 14px;
+
+            Text {
+                text: "Settings";
+                color: Theme.text-primary;
+                font-size: 16px;
+                font-weight: 700;
+            }
+
+            // Keys, Scanning, and View, a page each (see `tab`).
+            settings-tabs := TabRow {
+                layer: 4;
+                tabs: ["Keys", "Scanning", "View"];
+                selected: SettingsData.tab;
+                chosen(i) => {
+                    SettingsData.tab = i;
+                }
+            }
+
+            // The chosen tab's page, at the top of the room between the tabs and Cancel and
+            // Save, which stay where they are on every page.
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    if SettingsData.tab == 0: VerticalBox {
+                        alignment: start;
+                        spacing: 14px;
+                        padding: 0px;
+
+                        VerticalBox {
+                            spacing: 4px;
+                            padding: 0px;
+                            Text {
+                                text: "OMDb API Key (get a free key at omdbapi.com)";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                            }
+                            LineEdit {
+                                layer: 4;
+                                placeholder-text: "e.g. a1b2c3d4";
+                                text <=> SettingsData.pending-api-key;
+                                edited => { SettingsData.key-revision += 1; }
+                                accepted => { root.save(); }
+                                height: 36px;
+                            }
+                        }
+
+                        // TV shows are looked up on TVDb first when it has a key (see
+                        // `lookup.rs`).
+                        VerticalBox {
+                            spacing: 4px;
+                            padding: 0px;
+                            Text {
+                                text: "TVDb API Key and PIN, for TV shows (the PIN only for a subscriber-supported key)";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 0px;
+                                LineEdit {
+                                    layer: 4;
+                                    placeholder-text: "Project API key from thetvdb.com";
+                                    text <=> SettingsData.pending-tvdb-key;
+                                    edited => { SettingsData.key-revision += 1; }
+                                    accepted => { root.save(); }
+                                    height: 36px;
+                                    horizontal-stretch: 1;
+                                }
+                                LineEdit {
+                                    layer: 4;
+                                    placeholder-text: "PIN";
+                                    text <=> SettingsData.pending-tvdb-pin;
+                                    edited => { SettingsData.key-revision += 1; }
+                                    accepted => { root.save(); }
+                                    height: 36px;
+                                    width: 130px;
+                                }
+                            }
+                        }
+
+                        // Movies are looked up on TMDB first when it has a token, and TV shows
+                        // when TVDb cannot identify them (see `lookup.rs`).
+                        VerticalBox {
+                            spacing: 4px;
+                            padding: 0px;
+                            Text {
+                                text: "TMDB API Read Access Token, for movies and TV shows (the long token on themoviedb.org, not the API Key)";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            LineEdit {
+                                layer: 4;
+                                placeholder-text: "API Read Access Token from themoviedb.org";
+                                text <=> SettingsData.pending-tmdb-token;
+                                edited => { SettingsData.key-revision += 1; }
+                                accepted => { root.save(); }
+                                height: 36px;
+                            }
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            alignment: start;
+                            Button {
+                                layer: 4;
+                                text: "Import Keys…";
+                                clicked => {
+                                    SettingsData.import-keys();
+                                }
+                            }
+                        }
+                    }
+
+                    if SettingsData.tab == 1: VerticalBox {
+                        alignment: start;
+                        spacing: 14px;
+                        padding: 0px;
+
+                        CheckBox {
+                            layer: 4;
+                            text: "Automatically rescan last library on startup";
+                            checked <=> SettingsData.pending-auto-scan;
+                        }
+
+                        CheckBox {
+                            layer: 4;
+                            text: "Ignore samples, trailers, and other extras";
+                            checked <=> SettingsData.pending-ignore-samples;
+                        }
+                    }
+
+                    if SettingsData.tab == 2: VerticalBox {
+                        alignment: start;
+                        spacing: 14px;
+                        padding: 0px;
+
+                        // Dark or light, put to use when Settings is saved.
+                        HorizontalBox {
+                            spacing: 8px;
+                            padding: 0px;
+                            alignment: start;
+                            Text {
+                                text: "Appearance";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                min-width: 80px;
+                            }
+                            Button {
+                                layer: 4;
+                                text: "Dark";
+                                primary: SettingsData.pending-dark-mode;
+                                height: 32px;
+                                clicked => {
+                                    SettingsData.pending-dark-mode = true;
+                                }
+                            }
+                            Button {
+                                layer: 4;
+                                text: "Light";
+                                primary: !SettingsData.pending-dark-mode;
+                                height: 32px;
+                                clicked => {
+                                    SettingsData.pending-dark-mode = false;
+                                }
+                            }
+                        }
+
+                        // The size of the covers on the shelves and of posters on the pages, put
+                        // to use when Settings is saved: large for big monitors.
+                        HorizontalBox {
+                            spacing: 8px;
+                            padding: 0px;
+                            alignment: start;
+                            Text {
+                                text: "Covers";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                min-width: 80px;
+                            }
+                            Button {
+                                layer: 4;
+                                text: "Normal";
+                                primary: !SettingsData.pending-large-covers;
+                                height: 32px;
+                                clicked => {
+                                    SettingsData.pending-large-covers = false;
+                                }
+                            }
+                            Button {
+                                layer: 4;
+                                text: "Large";
+                                primary: SettingsData.pending-large-covers;
+                                height: 32px;
+                                clicked => {
+                                    SettingsData.pending-large-covers = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // A settings warning can ask the user to click Save or Cancel.
+            // Give it space in the dialog, clear of both controls.
+            if root.status != "": ScrollView {
+                height: 48px;
+                VerticalLayout {
+                    Text {
+                        text: root.status;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalBox {
+                spacing: 10px;
+                padding: 0px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    layer: 4;
+                    text: "Cancel";
+                    clicked => {
+                        SettingsData.shown = false;
+                    }
+                }
+                settings-save := Button {
+                    layer: 4;
+                    text: "Save";
+                    primary: true;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}

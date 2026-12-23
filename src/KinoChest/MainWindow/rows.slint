@@ -1,0 +1,438 @@
+import { ActionFocus, Button, CheckBox, FocusHistory, RatingBadge, ScoreBadge } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+import { CoversData } from "covers.slint";
+import { ItemActions, ItemMenu } from "menus.slint";
+
+// One row of the virtualised catalogue list, or of the series panel's episodes. Movies and TV
+// series are flattened into a single model so the ListView only instantiates the rows on screen,
+// whatever the library size. Actions (Play, Info, Fix) identify an entry by `record-key`; Rust
+// resolves the file path from the open library folder, so a moved or remounted library never
+// plays a stale path.
+export struct CatalogRow {
+    // 0 = section label, 1 = movie, 2 = series (the list), 3 = episode (the series panel)
+    kind: int,
+    // kind 1 and 3: the video's key; kind 2: the series' cover key, which its Episodes button
+    // opens
+    record-key: string,
+    // kind 0: "MOVIES" / "TELEVISION"
+    // kind 1: "<movieName> (year)"
+    // kind 2: "<tvshowName> (year)" or "<tvshowName> (year - year)"
+    // kind 3: "episodeName · S02E05"
+    title: string,
+    tooltip: string,
+    // Episode rows reserve enough room for the local number even when
+    // there is a long title. The full title remains available on hover.
+    episode-position: string,
+    episode-label: string,
+    // A Continue Watching row targets the next episode for Play and Reveal.
+    next-episode: bool,
+    rating-note: string,
+    // kind 1 and 3: the file name; kind 2: its episodes and how many are watched
+    // ("62 episodes · 12 watched")
+    detail: string,
+    // kind 1: movie link; kind 2: series link; kind 3: the episode's own page ("" = none), and
+    // the link button's label: "IMDb" or "TMDB" (the site) for a movie; "Series Info" for a
+    // series, whose page is TVDb's, else IMDb's, else TMDB's. An episode has no link button:
+    // its row's Episode Info opens its info page, which links to its page.
+    imdb-url: string,
+    link-label: string,
+    // The link's item in the row's context menu, named for its site as an info page names it:
+    // "Open on IMDb" (or TMDB) for a movie, "Open on TVDb" (or IMDb, or TMDB) for a series or
+    // an episode
+    menu-link: string,
+    imdb-rating: string,
+    // kind 2: every episode is watched
+    watched: bool,
+    // kind 3: last episode of the season shown, which closes the card
+    group-end: bool,
+}
+
+// The buttons of movie and episode rows: Play, Info, Fix, and IMDb (or TMDB) for a movie; Play,
+// Fix, and Episode Info for an episode, whose Episode Info opens its info page (which links to
+// its page on the web). "Play" hands the file to the operating system's default media player,
+// which marks the video watched; there is no playback inside this app.
+component EntryActions inherits HorizontalLayout {
+    in property <int> layer;
+    in property <CatalogRow> entry;
+    in property <string> imdb-label;
+
+    spacing: 6px;
+    alignment: center;
+
+    Button {
+        layer: root.layer;
+        text: "Play";
+        clicked => {
+            ItemActions.play(root.entry.record-key);
+        }
+        Tooltip {
+            text: @markdown("Opens the file in your default media player and marks it as watched");
+        }
+    }
+    if root.entry.kind != 3: Button {
+        layer: root.layer;
+        text: "Info";
+        clicked => {
+            ItemActions.open-details(root.entry.record-key);
+        }
+    }
+    Button {
+        layer: root.layer;
+        text: "Fix";
+        clicked => {
+            ItemActions.menu-chosen(root.entry.record-key, "fix");
+        }
+    }
+    if root.entry.kind != 3: Button {
+        layer: root.layer;
+        text: root.imdb-label;
+        enabled: root.entry.imdb-url != "";
+        clicked => {
+            ItemActions.open-link(root.entry.imdb-url);
+        }
+    }
+    if root.entry.kind == 3: Button {
+        layer: root.layer;
+        text: "Episode Info";
+        clicked => {
+            ItemActions.open-details(root.entry.record-key);
+        }
+    }
+}
+
+component SectionLabelRow inherits VerticalLayout {
+    in property <string> label;
+    padding-top: 10px;
+    padding-bottom: 8px;
+
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-size: 11px;
+        font-weight: 700;
+    }
+}
+
+component MovieRow inherits VerticalLayout {
+    in property <int> layer;
+    in property <CatalogRow> entry;
+
+    // A CheckBox click overrides its `checked` binding, and list rows are reused as the list
+    // scrolls, so re-sync the box whenever the row's data changes.
+    changed entry => {
+        watched-box.checked = root.entry.watched;
+    }
+
+    padding-bottom: 8px;
+
+    Rectangle {
+        background: root.entry.watched ? Theme.bg-surface-watched : Theme.bg-surface;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+
+            watched-box := CheckBox {
+                layer: root.layer;
+                // The relative path distinguishes copies with the same title and year.
+                screen-reader-label: "Watched " + root.entry.title + " — " + root.entry.record-key;
+                checked: root.entry.watched;
+                toggled => {
+                    ItemActions.toggle-watched(root.entry.record-key);
+                }
+            }
+
+            VerticalLayout {
+                spacing: 3px;
+                alignment: center;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.entry.title;
+                        if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
+                        color: root.entry.watched ? Theme.text-muted : Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.entry.imdb-rating != "": RatingBadge {
+                        rating: root.entry.imdb-rating;
+                    }
+                }
+                Text {
+                    text: root.entry.detail;
+                    if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            EntryActions {
+                layer: root.layer;
+                entry: root.entry;
+                imdb-label: root.entry.link-label;
+            }
+        }
+
+        ItemMenu {
+            layer: root.layer;
+            key: root.entry.record-key;
+            watched: root.entry.watched;
+            link-label: root.entry.menu-link;
+            has-link: root.entry.imdb-url != "";
+        }
+    }
+}
+
+// A series in the list, one row however many episodes it has: "<tvshowName> (year)" or
+// "<tvshowName> (year - year)", its episodes and how many are watched, an Episodes button that
+// opens its page (a tab for each season, as double-clicking its cover does), and its link.
+component SeriesRow inherits VerticalLayout {
+    in property <int> layer;
+    in property <CatalogRow> entry;
+
+    padding-bottom: 8px;
+
+    Rectangle {
+        background: root.entry.watched ? Theme.bg-surface-watched : Theme.bg-surface;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+
+            VerticalLayout {
+                spacing: 3px;
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.entry.title;
+                    if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
+                    color: root.entry.watched ? Theme.text-muted : Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.entry.detail;
+                    if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+                Button {
+                    layer: root.layer;
+                    text: "Episodes";
+                    clicked => {
+                        CoversData.opened(root.entry.record-key);
+                    }
+                }
+                Button {
+                    layer: root.layer;
+                    text: root.entry.link-label;
+                    enabled: root.entry.imdb-url != "";
+                    clicked => {
+                        ItemActions.open-link(root.entry.imdb-url);
+                    }
+                }
+            }
+        }
+
+        ItemMenu {
+            matching-episode: root.entry.episode-label != "";
+            next-episode: root.entry.next-episode;
+            layer: root.layer;
+            key: root.entry.record-key;
+            watched: root.entry.watched;
+            link-label: root.entry.menu-link;
+            has-link: root.entry.imdb-url != "";
+        }
+    }
+}
+
+// Browse reuses rows while scrolling. Restore the watched state when a
+// different record replaces one whose checkbox has been toggled.
+component BrowseEpisodeWatch inherits CheckBox {
+    in property <CatalogRow> entry;
+    checked: root.entry.watched;
+    changed entry => { root.checked = root.entry.watched; }
+    screen-reader-label: "Watched " + root.entry.title;
+}
+
+// An episode in Browse or on a show's season page.
+export component EpisodeRow inherits VerticalLayout {
+    in property <int> layer;
+    in property <CatalogRow> entry;
+    // A season page uses fixed-height rows. Browse retains its list spacing.
+    in property <bool> in-season: false;
+    in property <bool> selected: false;
+    callback select-file(string);
+
+    padding-bottom: !root.in-season && root.entry.group-end ? 10px : 0px;
+
+    Rectangle {
+        background: Theme.bg-surface;
+        border-bottom-left-radius: root.entry.group-end ? Theme.radius-md : 0px;
+        border-bottom-right-radius: root.entry.group-end ? Theme.radius-md : 0px;
+
+        VerticalLayout {
+            // Keep the season row at its content height within its fixed slot.
+            alignment: root.in-season ? start : stretch;
+            padding-left: root.in-season ? 0px : 14px;
+            padding-right: root.in-season ? 0px : 14px;
+            padding-top: root.in-season ? 2px : 3px;
+            padding-bottom: root.in-season ? 2px : root.entry.group-end ? 14px : 3px;
+
+            Rectangle {
+                background: root.selected ? Theme.bg-accent-subtle
+                    : row-touch.has-hover && root.in-season ? Theme.bg-hover
+                    : root.entry.watched ? Theme.bg-surface-watched : Theme.bg-surface-alt;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: root.selected ? Theme.text-accent
+                    : row-keys.has-focus ? Theme.text-secondary : Theme.border-subtle;
+
+                // The row itself selects the file. Buttons above it handle
+                // their own clicks.
+                row-keys := ActionFocus {
+                    visible: root.in-season;
+                    enabled: root.in-season && FocusHistory.layer == root.layer;
+                    accessible-role: list-item;
+                    accessible-item-selected: root.selected;
+                    label: "Technical details for " + root.entry.title;
+                    activate => { root.select-file(root.entry.record-key); }
+                }
+                row-touch := TouchArea {
+                    enabled: row-keys.enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        row-keys.focus();
+                        row-keys.activate();
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: root.in-season ? 5px : 10px;
+                    padding-bottom: root.in-season ? 5px : 10px;
+                    spacing: 10px;
+
+                    if !root.in-season: BrowseEpisodeWatch {
+                        layer: root.layer;
+                        entry: root.entry;
+                        toggled => { ItemActions.toggle-watched(root.entry.record-key); }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.entry.episode-position;
+                                color: root.entry.watched ? Theme.text-muted : Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            Text {
+                                text: root.entry.episode-label;
+                                color: root.entry.watched ? Theme.text-muted : Theme.text-secondary;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if root.entry.imdb-rating != "": RatingBadge {
+                                rating: root.entry.imdb-rating;
+                            }
+                            if root.entry.imdb-rating == "": ScoreBadge {
+                                text: "No rating";
+                            }
+                        }
+                        if root.entry.rating-note != "": Text {
+                            text: root.entry.rating-note;
+                            color: Theme.text-accent;
+                            font-size: 12px;
+                            wrap: root.in-season ? no-wrap : word-wrap;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.entry.detail;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.in-season: Button {
+                        layer: root.layer;
+                        width: 94px;
+                        text: root.entry.watched ? "Watched" : "Unwatched";
+                        screen-reader-label: (root.entry.watched ? "Mark as Unwatched" : "Mark as Watched") + " — " + root.entry.title;
+                        clicked => { ItemActions.toggle-watched(root.entry.record-key); }
+                        Tooltip {
+                            text: root.entry.watched ? @markdown("Mark as Unwatched") : @markdown("Mark as Watched");
+                        }
+                    }
+                    EntryActions {
+                        layer: root.layer;
+                        entry: root.entry;
+                        imdb-label: root.entry.link-label;
+                    }
+                }
+
+                if FocusHistory.layer == root.layer: Tooltip {
+                    text: @markdown("\{root.entry.tooltip}");
+                }
+
+                ItemMenu {
+                    layer: root.layer;
+                    key: root.entry.record-key;
+                    watched: root.entry.watched;
+                    link-label: root.entry.menu-link;
+                    has-link: root.entry.imdb-url != "";
+                }
+            }
+        }
+    }
+}
+
+// Dispatches a catalogue row to its visual form. Used as the ListView delegate.
+export component CatalogRowView inherits VerticalLayout {
+    in property <int> layer;
+    in property <CatalogRow> entry;
+
+    if root.entry.kind == 0: SectionLabelRow {
+        label: root.entry.title;
+    }
+    if root.entry.kind == 1: MovieRow {
+        layer: root.layer;
+        entry: root.entry;
+    }
+    if root.entry.kind == 2: SeriesRow {
+        layer: root.layer;
+        entry: root.entry;
+    }
+    if root.entry.kind == 3: EpisodeRow {
+        layer: root.layer;
+        entry: root.entry;
+    }
+}

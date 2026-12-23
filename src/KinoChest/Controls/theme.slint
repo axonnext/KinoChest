@@ -1,0 +1,67 @@
+import { Palette } from "std-widgets.slint";
+
+// The app's colours, dark or light as chosen in Settings (remembered in settings.axn2).
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // The standard widgets (buttons, fields, menu bar) follow the app's choice rather than the OS
+    // light/dark setting, which left dark menu text on the dark window under a light OS theme.
+    public function apply(on: bool) {
+        self.dark = on;
+        Palette.color-scheme = on ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    out property <color> bg-root: dark ? #0f1117 : #f3f5f9;
+    out property <color> bg-sidebar: dark ? #141720 : #e9edf3;
+    out property <color> bg-surface: dark ? #1a1f2b : #ffffff;
+    out property <color> bg-surface-alt: dark ? #131722 : #f6f8fb;
+    out property <color> bg-surface-watched: dark ? #141821 : #eef1f5;
+    out property <color> bg-hover: dark ? #232a3b : #e1e7f0;
+    out property <color> bg-badge: dark ? #22293a : #e3e8f0;
+    out property <color> bg-accent-subtle: dark ? #1c2d4a : #dbe7fb;
+
+    out property <color> border-subtle: dark ? #262d3d : #d9dee7;
+    out property <color> border-strong: dark ? #374157 : #bcc5d3;
+
+    // The frames drawn around controls in the light scheme, where Fluent's own are too faint to
+    // see a white control on a white surface by (see common.slint; the dark scheme keeps
+    // Fluent's): a button's, a field's, a list box's, or a season tab's; an unchecked check
+    // box's, darker as the box is small; and a disabled control's.
+    out property <color> control-border: dark ? transparent : #939dab;
+    out property <color> check-border: dark ? transparent : #5f6a7c;
+    out property <color> control-border-disabled: dark ? transparent : #cad0da;
+
+    out property <color> text-primary: dark ? #f0f4f8 : #151a23;
+    out property <color> text-secondary: dark ? #b4bece : #3d4859;
+    out property <color> text-muted: dark ? #727d93 : #667185;
+    out property <color> text-accent: dark ? #6ea8fe : #1a66d6;
+    out property <color> text-gold: dark ? #f5c518 : #a87700;
+    out property <color> text-danger: dark ? #ff7b72 : #c4262f;
+
+    // The dimmed window behind a dialog.
+    out property <color> scrim: dark ? #000000bb : #0f172a73;
+    // A cover with no poster yet.
+    out property <color> cover-top: dark ? #243049 : #e3e9f3;
+    out property <color> cover-bottom: dark ? #161b27 : #cdd5e2;
+    // A cover's frame, and the frame of the cover under the mouse.
+    out property <color> cover-frame: dark ? #ffffff1a : #0000001f;
+    out property <color> cover-frame-hover: dark ? #ffffff73 : #00000052;
+    // A label drawn over a standard button, in the Fluent style's label colours for the scheme:
+    // disabled, and pressed (on an accent button, and on another).
+    out property <color> label-disabled-accent: dark ? #ffffff87 : #ffffff;
+    out property <color> label-disabled: dark ? #ffffff5e : #0000005c;
+    out property <color> label-pressed-accent: dark ? #00000080 : #ffffffb3;
+    out property <color> label-pressed: dark ? #ffffffc9 : #0000009e;
+    // Fluent's shades that Slint keeps to its own widgets, for the controls the app draws itself (the
+    // scroll bars, the list box and the menu bar): text, and the fill of a line in a list or a menu.
+    out property <color> fluent-text-secondary: dark ? #ffffffc9 : #00000099;
+    out property <color> fluent-text-tertiary: dark ? #ffffff8a : #00000073;
+    out property <color> fluent-text-disabled: dark ? #ffffff5e : #0000005e;
+    out property <color> fluent-line: dark ? #ffffff0f : #0000000a;
+    out property <color> fluent-line-soft: dark ? #ffffff0a : #00000005;
+    out property <color> fluent-pressed: dark ? #ffffff0a : #0000000f;
+
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+}

@@ -1,0 +1,102 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, Card, ModalScrim } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+
+// The question Delete asks before anything is touched (see `deletion.rs`): "Delete this
+// movie?" (or episode, or show), what it is, its file and size (or its episodes'), and where the
+// files go.
+export struct DeleteQuestion {
+    visible: bool,
+    question: string,
+    title: string,
+    detail: string,
+    note: string,
+}
+
+export global DeletionData {
+    // Rust fills the question (see `deletion.rs`). Proceed deletes, Abort does nothing.
+    in-out property <DeleteQuestion> question;
+    callback proceed();
+    callback abort();
+    // The files are on their way to the Recycle Bin.
+    in-out property <bool> recycling: false;
+}
+
+// Asked before Delete (in a context menu) touches anything: what goes to the Recycle Bin, a video
+// or every episode of a show. Proceed deletes. Abort closes the question without deleting anything.
+export component DeletionPage inherits ModalScrim {
+    focus-start => { delete-abort.focus(); }
+    dismiss => { DeletionData.abort(); }
+    layer: 6;
+
+    Card {
+        width: min(root.width - 80px, 480px);
+        height: min(root.height - 44px, 360px);
+
+        VerticalBox {
+            padding: 22px;
+            spacing: 10px;
+
+            Text {
+                text: DeletionData.question.question;
+                color: Theme.text-primary;
+                font-size: 16px;
+                font-weight: 700;
+            }
+            // A show can span many folders. Keep both actions visible
+            // while scrolling through the selection and folder list.
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalBox {
+                    alignment: start;
+                    padding: 0px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    Text {
+                        text: DeletionData.question.title;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: DeletionData.question.detail;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: DeletionData.question.note;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                padding-top: 8px;
+                alignment: end;
+                delete-abort := Button {
+                    layer: 6;
+                    text: "Abort";
+                    clicked => {
+                        DeletionData.abort();
+                    }
+                }
+                delete-proceed := Button {
+                    layer: 6;
+                    text: "Proceed";
+                    primary: true;
+                    clicked => {
+                        DeletionData.proceed();
+                    }
+                }
+            }
+        }
+    }
+}

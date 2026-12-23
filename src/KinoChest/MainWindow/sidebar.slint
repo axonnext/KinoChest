@@ -1,0 +1,419 @@
+import { VerticalBox } from "std-widgets.slint";
+import { ActionFocus, Chevron } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { BrowseData, GenreEntry } from "browse.slint";
+import { LibraryList } from "library.slint";
+
+// A sidebar entry. Movies, Television, and Unwatched (and Movies and Television under
+// Unwatched) have a chevron: clicking opens or closes what is under them. A genre is a leaf:
+// clicking shows it. Unmatched is a view of its own.
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> count;
+    in property <bool> selected;
+    // How deep in the tree: 0, 1, or 2.
+    in property <int> level;
+    in property <bool> expandable;
+    in property <bool> expanded;
+    // A genre (a leaf of the tree).
+    in property <bool> genre;
+
+    callback clicked();
+
+    height: 28px;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: Theme.text-accent;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.bg-accent-subtle : touch.has-hover ? Theme.bg-hover : transparent;
+
+    HorizontalLayout {
+        padding-left: 8px + root.level * 16px;
+        padding-right: 8px;
+        spacing: 6px;
+        if root.expandable: Chevron {
+            open: root.expanded;
+        }
+        // Lines up entries without a chevron with those that have one.
+        if !root.expandable: Rectangle {
+            width: 10px;
+        }
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.text-accent : root.genre ? Theme.text-secondary : Theme.text-primary;
+            font-size: root.level == 0 ? 13px : 12px;
+            font-weight: root.genre ? 400 : 700;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.count;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    keys := ActionFocus {
+        label: root.label + (root.count == "" ? "" : " " + root.count);
+        accessible-expandable: root.expandable;
+        accessible-expanded: root.expanded;
+        activate => { root.clicked(); }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keys.focus();
+            root.clicked();
+        }
+    }
+}
+
+// The three filtered groups use the same two levels and counts.
+// A section number of 1 opens Movies, 2 opens Television and 0 leaves both closed.
+component BrowseSections inherits VerticalLayout {
+    in property <int> movie-count;
+    in property <int> tv-count;
+    in property <[GenreEntry]> movie-genres;
+    in property <[GenreEntry]> tv-genres;
+    in-out property <int> section;
+    in property <int> selected-tab;
+    in property <string> selected-genre;
+    callback choose(int, string, length);
+    callback close-selection();
+    spacing: 2px;
+
+    function toggle(which: int) {
+        root.section = root.section == which ? 0 : which;
+        if (root.selected-tab != 0) {
+            root.close-selection();
+        }
+    }
+
+    NavItem {
+        label: "Movies";
+        count: root.movie-count;
+        level: 1;
+        expandable: true;
+        expanded: root.section == 1;
+        clicked => { root.toggle(1); }
+    }
+    if root.section == 1 && root.movie-count > 0: VerticalLayout {
+        spacing: 2px;
+        NavItem {
+            label: "All";
+            count: root.movie-count;
+            level: 2;
+            genre: true;
+            selected: root.selected-tab == 5;
+            clicked => { root.choose(5, "", self.absolute-position.y + self.height); }
+        }
+        for entry in root.movie-genres: NavItem {
+            label: entry.genre;
+            count: entry.count;
+            level: 2;
+            genre: true;
+            selected: root.selected-tab == 1 && root.selected-genre == entry.genre;
+            clicked => { root.choose(1, entry.genre, self.absolute-position.y + self.height); }
+        }
+    }
+    NavItem {
+        label: "Television";
+        count: root.tv-count;
+        level: 1;
+        expandable: true;
+        expanded: root.section == 2;
+        clicked => { root.toggle(2); }
+    }
+    if root.section == 2 && root.tv-count > 0: VerticalLayout {
+        spacing: 2px;
+        NavItem {
+            label: "All";
+            count: root.tv-count;
+            level: 2;
+            genre: true;
+            selected: root.selected-tab == 6;
+            clicked => { root.choose(6, "", self.absolute-position.y + self.height); }
+        }
+        for entry in root.tv-genres: NavItem {
+            label: entry.genre;
+            count: entry.count;
+            level: 2;
+            genre: true;
+            selected: root.selected-tab == 2 && root.selected-genre == entry.genre;
+            clicked => { root.choose(2, entry.genre, self.absolute-position.y + self.height); }
+        }
+    }
+}
+
+// Browse, and the libraries under it, down the left side of the window.
+export component Sidebar inherits Rectangle {
+    // A window without much height has less space between things.
+    in property <bool> short;
+    // Another genre or view was chosen in Browse.
+    callback chosen();
+    property <length> inset: root.short ? 9px : 16px;
+    property <length> gap: root.short ? 6px : 14px;
+    // Exclude the two headings, the separator and the gaps around them.
+    property <length> room: self.height - 2 * (self.inset + self.gap)
+        - browse-title.preferred-height - libraries.heading-height - 1px - 4px - 6px;
+    // Keep the eight top-level Browse entries in view when space permits.
+    // In short windows split the available space between the two lists.
+    property <length> browse-reserve: min(238px, floor(self.room / 60px) * 30px - 2px);
+    // Round to whole rows so a resize or a newly added folder cannot
+    // leave the last entry cut in half. A NavItem is 28px plus 2px.
+    property <length> browse-space: min(browse-rows.preferred-height,
+        max(self.browse-reserve, floor((self.room - libraries.list-height + 2px) / 30px) * 30px - 2px));
+    property <length> folder-space: max(32px,
+        floor((self.room - self.browse-space + 4px) / libraries.row-pitch) * libraries.row-pitch - 4px);
+    background: Theme.bg-sidebar;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    function choose-genre(tab: int, genre: string, group: int, bottom: length) {
+        // The first edit can still be waiting for the search timer.
+        // Opening or closing a parent must not discard the return destination.
+        if (tab == 0 && BrowseData.query != "") { return; }
+        if (bottom > 0px) {
+            BrowseData.selection-scroll = browse.content-y;
+            BrowseData.selection-bottom = bottom - browse.absolute-position.y;
+        }
+        BrowseData.query = "";
+        BrowseData.tab = tab;
+        BrowseData.genre = genre;
+        BrowseData.filter = group;
+        root.chosen();
+    }
+
+    function choose-view(tab: int) {
+        root.choose-genre(tab, "", 0, 0px);
+    }
+
+    // Closing a Browse branch clears the shelf it owned. A standalone view
+    // such as Continue Watching remains open until a new leaf is selected.
+    function clear-branch-selection() {
+        if (BrowseData.selected-section != 0) {
+            root.choose-view(0);
+        }
+    }
+
+    function toggle-section(movies: bool) {
+        BrowseData.movies-open = movies && !BrowseData.movies-open;
+        BrowseData.tv-open = !movies && !BrowseData.tv-open;
+        BrowseData.group = 0;
+        root.clear-branch-selection();
+    }
+
+    function toggle-group(group: int) {
+        BrowseData.group = BrowseData.group == group ? 0 : group;
+        BrowseData.movies-open = false;
+        BrowseData.tv-open = false;
+        root.clear-branch-selection();
+    }
+
+    VerticalBox {
+        padding: root.inset;
+        spacing: root.gap;
+
+        // Browse: Movies and Television open to their genres; a genre shows its titles.
+        VerticalBox {
+            spacing: 4px;
+            padding: 0px;
+            vertical-stretch: 0;
+            browse-title := Text {
+                text: "BROWSE";
+                color: Theme.text-muted;
+                font-size: 10px;
+                font-weight: 700;
+            }
+            browse := ScrollView {
+                height: root.browse-space;
+                property <int> group: BrowseData.group;
+                property <int> section: BrowseData.branch-section;
+
+                // A short window can end exactly at the group the user opened.
+                // Reveal both media choices, or All and the first genre. Only
+                // opening a branch moves the viewport, so the user can scroll away.
+                function reveal-branch() {
+                    // Return to the clicked row. If the window shrank during
+                    // the search, scroll just enough to keep the row visible.
+                    if (BrowseData.query == "" && BrowseData.selection-open && BrowseData.branch-count > 0) {
+                        let offset = BrowseData.selection-scroll - max(0px, BrowseData.selection-bottom - self.visible-height);
+                        self.content-y = clamp(offset, min(0px, self.visible-height - self.content-height), 0px);
+                        return;
+                    }
+                    if (self.group == 0) { return; }
+                    let top = self.group == 1 ? unwatched-nav.y
+                        : self.group == 2 ? watched-nav.y : recent-nav.y;
+                    let pitch = recent-nav.height + browse-rows.spacing;
+                    let rows = self.section == 0 || BrowseData.branch-count == 0 ? 3 : 3 + self.section;
+                    let end = top + rows * pitch - browse-rows.spacing;
+                    let next = min(top, max(-self.content-y, end - self.visible-height));
+                    self.content-y = -clamp(next, 0px, max(0px, self.content-height - self.visible-height));
+                }
+                changed group => { self.reveal-branch(); }
+                changed section => { self.reveal-branch(); }
+                // Unmatched and Missing Ratings are the final entries. Keep the active entry in
+                // sight after a desktop window resize, without locking
+                // the user to the bottom during ordinary scrolling.
+                changed visible-height => {
+                    if (BrowseData.unmatched-view || BrowseData.missing-ratings-view) {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+                browse-rows := VerticalLayout {
+                    spacing: 2px;
+                    alignment: start;
+                    NavItem {
+                        label: "Movies";
+                        count: BrowseData.movie-count;
+                        expandable: true;
+                        expanded: BrowseData.movies-open;
+                        clicked => {
+                            root.toggle-section(true);
+                        }
+                    }
+                    if BrowseData.movies-open: VerticalLayout {
+                        spacing: 2px;
+                        if BrowseData.movie-count > 0: NavItem {
+                            label: "All";
+                            count: BrowseData.movie-count;
+                            level: 1;
+                            genre: true;
+                            selected: BrowseData.tab == 5 && BrowseData.filter == 0;
+                            clicked => {
+                                root.choose-genre(5, "", 0, self.absolute-position.y + self.height);
+                            }
+                        }
+                        for entry in BrowseData.movie-genres: NavItem {
+                            label: entry.genre;
+                            count: entry.count;
+                            level: 1;
+                            genre: true;
+                            selected: BrowseData.tab == 1 && BrowseData.filter == 0 && BrowseData.genre == entry.genre;
+                            clicked => {
+                                root.choose-genre(1, entry.genre, 0, self.absolute-position.y + self.height);
+                            }
+                        }
+                    }
+                    NavItem {
+                        label: "Television";
+                        count: BrowseData.series-count;
+                        expandable: true;
+                        expanded: BrowseData.tv-open;
+                        clicked => {
+                            root.toggle-section(false);
+                        }
+                    }
+                    if BrowseData.tv-open: VerticalLayout {
+                        spacing: 2px;
+                        if BrowseData.series-count > 0: NavItem {
+                            label: "All";
+                            count: BrowseData.series-count;
+                            level: 1;
+                            genre: true;
+                            selected: BrowseData.tab == 6 && BrowseData.filter == 0;
+                            clicked => {
+                                root.choose-genre(6, "", 0, self.absolute-position.y + self.height);
+                            }
+                        }
+                        for entry in BrowseData.tv-genres: NavItem {
+                            label: entry.genre;
+                            count: entry.count;
+                            level: 1;
+                            genre: true;
+                            selected: BrowseData.tab == 2 && BrowseData.filter == 0 && BrowseData.genre == entry.genre;
+                            clicked => {
+                                root.choose-genre(2, entry.genre, 0, self.absolute-position.y + self.height);
+                            }
+                        }
+                    }
+                    unwatched-nav := NavItem {
+                        label: "Unwatched";
+                        count: BrowseData.unwatched-movie-count + BrowseData.unwatched-tv-count;
+                        expandable: true;
+                        expanded: BrowseData.group == 1;
+                        clicked => { root.toggle-group(1); }
+                    }
+                    if BrowseData.group == 1: BrowseSections {
+                        movie-count: BrowseData.unwatched-movie-count;
+                        tv-count: BrowseData.unwatched-tv-count;
+                        movie-genres: BrowseData.unwatched-movie-genres;
+                        tv-genres: BrowseData.unwatched-tv-genres;
+                        section <=> BrowseData.unwatched-section;
+                        selected-tab: BrowseData.filter == 1 ? BrowseData.tab : 0;
+                        selected-genre: BrowseData.genre;
+                        choose(tab, genre, bottom) => { root.choose-genre(tab, genre, 1, bottom); }
+                        close-selection => { root.choose-view(0); }
+                    }
+                    watched-nav := NavItem {
+                        label: "Watched";
+                        count: BrowseData.watched-movie-count + BrowseData.watched-tv-count;
+                        expandable: true;
+                        expanded: BrowseData.group == 2;
+                        clicked => { root.toggle-group(2); }
+                    }
+                    if BrowseData.group == 2: BrowseSections {
+                        movie-count: BrowseData.watched-movie-count;
+                        tv-count: BrowseData.watched-tv-count;
+                        movie-genres: BrowseData.watched-movie-genres;
+                        tv-genres: BrowseData.watched-tv-genres;
+                        section <=> BrowseData.watched-section;
+                        selected-tab: BrowseData.filter == 2 ? BrowseData.tab : 0;
+                        selected-genre: BrowseData.genre;
+                        choose(tab, genre, bottom) => { root.choose-genre(tab, genre, 2, bottom); }
+                        close-selection => { root.choose-view(0); }
+                    }
+                    NavItem {
+                        label: "Continue Watching";
+                        count: BrowseData.partly-watched-count;
+                        selected: BrowseData.tab == 7;
+                        clicked => {
+                            root.choose-view(7);
+                        }
+                    }
+                    recent-nav := NavItem {
+                        label: "Recently Added";
+                        count: BrowseData.recent-movie-count + BrowseData.recent-tv-count;
+                        expandable: true;
+                        expanded: BrowseData.group == 3;
+                        clicked => { root.toggle-group(3); }
+                    }
+                    if BrowseData.group == 3: BrowseSections {
+                        movie-count: BrowseData.recent-movie-count;
+                        tv-count: BrowseData.recent-tv-count;
+                        movie-genres: BrowseData.recent-movie-genres;
+                        tv-genres: BrowseData.recent-tv-genres;
+                        section <=> BrowseData.recent-section;
+                        selected-tab: BrowseData.filter == 3 ? BrowseData.tab : 0;
+                        selected-genre: BrowseData.genre;
+                        choose(tab, genre, bottom) => { root.choose-genre(tab, genre, 3, bottom); }
+                        close-selection => { root.choose-view(0); }
+                    }
+                    NavItem {
+                        label: "Unmatched";
+                        count: BrowseData.unmatched-count;
+                        selected: BrowseData.unmatched-view;
+                        clicked => { root.choose-view(4); }
+                    }
+                    NavItem {
+                        label: "Missing Ratings";
+                        count: BrowseData.missing-rating-count;
+                        selected: BrowseData.missing-ratings-view;
+                        clicked => { root.choose-view(9); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        libraries := LibraryList {
+            space: root.folder-space;
+        }
+    }
+}

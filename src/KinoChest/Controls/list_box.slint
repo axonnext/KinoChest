@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// The list box inside `ComboBox` (common.slint), whose list scrolls with the app's own bar (see
+// `ScrollView`). It looks and works like the Fluent one of Slint 1.19.1, on which this file and the
+// arrow (list-open.svg) are based (Copyright © SixtyFPS GmbH <info@slint.dev>, used under GPL-3.0-only).
+import { Palette } from "std-widgets.slint";
+import { ScrollView } from "scrolling.slint";
+import { Theme } from "theme.slint";
+
+component ListLine inherits Rectangle {
+    in property <string> text;
+    in property <int> index;
+    in property <bool> chosen;
+    callback clicked <=> touch.clicked;
+
+    min-height: max(40px, words.min-height);
+    accessible-role: list-item;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+    accessible-item-index: root.index;
+
+    Rectangle {
+        width: root.width - 6px;
+        height: root.height - 4px;
+        border-radius: 4px;
+        background: touch.pressed ? (root.chosen ? Theme.fluent-line : Theme.fluent-line-soft)
+            : touch.has-hover ? (root.chosen ? Theme.fluent-line-soft : Theme.fluent-line)
+            : root.chosen ? Theme.fluent-line : transparent;
+
+        words := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            Text {
+                text: root.text;
+                color: touch.has-hover && !touch.pressed ? Theme.fluent-text-secondary : Palette.control-foreground;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+                animate color { duration: 200ms; }
+            }
+        }
+        // The mark at the left of the chosen line.
+        Rectangle {
+            x: 0px;
+            width: 3px;
+            height: root.chosen && !touch.pressed ? 16px : 0px;
+            border-radius: 2px;
+            background: Palette.accent-background;
+        }
+    }
+    touch := TouchArea { }
+}
+
+export component ListBox {
+    in property <[string]> model;
+    in property <bool> enabled: true;
+    in-out property <int> current-index;
+    out property <bool> has-focus: (keys.has-focus || root.open) && root.enabled;
+    callback selected();
+
+    private property <bool> open;
+    private property <int> rows-shown: min(6, root.model.length);
+    // The line that the arrow keys have reached in the open list. Enter chooses it.
+    private property <int> pointed;
+
+    min-width: max(160px, face.min-width);
+    min-height: max(32px, face.min-height);
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: keys;
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-value: label.text;
+    accessible-action-expand => { root.show-list(); }
+
+    changed model => {
+        // The new choices may be fewer.
+        root.current-index = root.model.length == 0 ? 0 : clamp(root.current-index, 0, root.model.length - 1);
+    }
+
+    function choose(index: int) {
+        if (root.enabled) {
+            root.current-index = index;
+            root.selected();
+        }
+    }
+    // The arrow keys and the wheel change the choice while the list is closed.
+    function step(by: int) {
+        let next = root.current-index + by;
+        if (next >= 0 && next < root.model.length) { root.choose(next); }
+    }
+    function show-list() {
+        root.pointed = root.current-index;
+        list.show();
+    }
+
+    states [
+        disabled when !root.enabled: {
+            box.background: Theme.dark ? #ffffff0a : #f9f9f94d;
+            box.border-color: Palette.border;
+            label.color: Theme.fluent-text-disabled;
+            arrow.colorize: Theme.fluent-text-disabled;
+        }
+        pressed when touch.pressed: {
+            box.background: Theme.fluent-pressed;
+            box.border-color: Palette.border;
+            label.color: Theme.fluent-text-secondary;
+            arrow.colorize: Theme.fluent-text-tertiary;
+        }
+        hover when touch.has-hover: { box.background: Theme.dark ? #ffffff14 : #f9f9f980; }
+    ]
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        // The focus is back from the list, which has closed.
+        focus-gained => { root.open = false; }
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) { root.step(-1); return accept; }
+            if (event.text == Key.DownArrow) { root.step(1); return accept; }
+            if (event.text == Key.Return) { root.show-list(); return accept; }
+            return reject;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                keys.focus();
+                root.show-list();
+            }
+            // The wheel changes the choice of the box that has the focus.
+            scroll-event(event) => {
+                if (root.has-focus && event.delta-y < -2px) { root.step(1); return accept; }
+                if (root.has-focus && event.delta-y > 2px) { root.step(-1); return accept; }
+                return reject;
+            }
+        }
+    }
+
+    box := Rectangle {
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: Theme.dark ? @linear-gradient(180deg, #ffffff17 0%, #00000012 8.33%)
+            : @linear-gradient(180deg, #0000000f 90.58%, #00000029 100%);
+        background: Palette.control-background;
+        animate border-color { duration: 200ms; }
+
+        face := HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 11px;
+            spacing: 8px;
+            label := Text {
+                horizontal-stretch: 1;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+                color: Palette.control-foreground;
+                overflow: elide;
+                accessible-role: none;
+            }
+            arrow := Image {
+                width: 12px;
+                // Drawn at the bottom of a taller box, the arrow looks centred.
+                preferred-height: 16px;
+                cross-axis-self-alignment: center;
+                vertical-alignment: bottom;
+                source: @image-url("list-open.svg");
+                colorize: Theme.fluent-text-secondary;
+                accessible-role: none;
+                animate colorize { duration: 150ms; }
+            }
+        }
+    }
+
+    // Fluent's focus ring.
+    if root.has-focus: Rectangle {
+        border-radius: 3px;
+        border-width: 2px;
+        border-color: Theme.dark ? #ffffff : #000000e6;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-width: 1px;
+            border-radius: 1px;
+            border-color: Theme.dark ? #000000b3 : #ffffff;
+        }
+    }
+
+    list := PopupWindow {
+        x: 0;
+        // The first line opens over the box.
+        y: -4px;
+        width: root.width;
+        height: root.rows-shown * 40px + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: list-keys;
+
+        list-keys := FocusScope {
+            focus-gained => { root.open = true; }
+            focus-lost => { root.open = false; }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { root.pointed = max(root.pointed - 1, 0); return accept; }
+                if (event.text == Key.DownArrow) { root.pointed = min(root.pointed + 1, root.model.length - 1); return accept; }
+                if (event.text == Key.Return) {
+                    if (root.pointed != root.current-index) { root.choose(root.pointed); }
+                    list.close();
+                    return accept;
+                }
+                if (event.text == Key.Escape) { list.close(); return accept; }
+                return reject;
+            }
+
+            Rectangle {
+                border-radius: 7px;
+                background: Palette.alternate-background;
+                drop-shadow-blur: 16px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.dark ? #00000042 : #00000024;
+
+                Rectangle {
+                    border-width: 1px;
+                    border-radius: 7px;
+                    border-color: Theme.dark ? #00000033 : #0000000f;
+                }
+                ScrollView {
+                    content-y: -max(0, root.pointed - root.rows-shown + 1) * 40px;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 4px;
+                        for choice[index] in root.model: ListLine {
+                            text: choice;
+                            index: index;
+                            chosen: index == root.pointed;
+                            clicked => {
+                                root.choose(index);
+                                list.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

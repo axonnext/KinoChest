@@ -1,0 +1,433 @@
+import { ActionFocus, Chevron, FocusHistory } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+import { ItemMenu } from "menus.slint";
+import { PageLayout } from "paging.slint";
+
+// Sizes shared by the shelf view and Rust (which decodes posters at the cover's pixel size).
+export global ShelfMetrics {
+    // Large covers, chosen in Settings for big monitors (Rust sets it).
+    in-out property <bool> large: false;
+    // Covers are small, like boxes on a video store's shelf, so a screen holds a good many;
+    // large ones half as big again.
+    out property <length> cover-width: root.large ? 120px : 80px;
+    out property <length> cover-height: root.large ? 180px : 120px;
+    // Between covers on a line.
+    out property <length> gap: 10px;
+    // A genre and its covers sit indented under their section's heading.
+    out property <length> indent: 16px;
+    // The title under each cover.
+    out property <length> caption-height: 20px;
+    // Between one line of covers and the next.
+    out property <length> line-gap: 10px;
+    // A section's heading ("Movies", "TV") and a genre's heading.
+    out property <length> section-height: 46px;
+    out property <length> genre-height: 30px;
+}
+
+// One cover on a shelf: a movie, or a whole TV series.
+export struct ShelfCover {
+    // Opaque cover target, disjoint from relative filenames.
+    key: string,
+    // The shelf layout this cover belongs to (see `ShelfCoverView.shown`).
+    build: int,
+    title: string,
+    label-year: string,
+    // The hover text is independent of the full cover label.
+    tooltip: string,
+    label: string,
+    // A partly watched series: "3/10"
+    progress: string,
+    // A matched episode or the next episode in Continue Watching.
+    next: string,
+    matched-episode: bool,
+    poster: image,
+    has-poster: bool,
+    watched: bool,
+    is-series: bool,
+    // Its context menu's link: "Open on IMDb" or "Open on TMDB" for a movie, "Open on TVDb" (or
+    // IMDb, or TMDB) for a series; greyed out when there is no page to open.
+    link-label: string,
+    has-link: bool,
+}
+
+// One entry of the shelf list, which reads as an outline:
+//   Movies ›            (kind 0: a section's heading; clicking it folds the section)
+//     Action    270     (kind 1: a genre's heading)
+//     [] [] [] [] []    (kind 2: a line of that genre's covers; as many lines as they need)
+export struct ShelfRow {
+    // 0 = section heading, 1 = genre heading, 2 = line of covers
+    kind: int,
+    // kind 0: "Movies" / "TV"; kind 1: the genre
+    title: string,
+    // kind 0: "4600 movies"; kind 1: "270"
+    count: string,
+    // kind 0: the section's genres are shown
+    expanded: bool,
+    // kind 2
+    covers: [ShelfCover],
+    // kind 2: its covers name their next episodes under their titles, a second caption line.
+    next-lines: bool,
+}
+
+export global CoversData {
+    // One entry per heading or line of covers. Rust lays the lines out to fit the width.
+    in-out property <[ShelfRow]> lines: [];
+    // The key of the cover clicked last, drawn selected; Rust clears it when another library
+    // opens.
+    in-out property <string> selected: "";
+    // The shelf list's width now fits a different number of covers per line.
+    callback columns-changed(int);
+    // A cover was double-clicked (cover key): a movie opens its info page, a series its episode
+    // panel. A single click only selects the cover. A series' Episodes button in the list opens
+    // its panel the same way, with the series' cover key.
+    callback opened(string);
+    // A cover came into view (cover key, shelf build); Rust loads its poster.
+    callback cover-shown(string, int);
+    // A section's heading on the shelf was clicked ("Movies" / "Television"): fold or unfold it.
+    callback section-toggled(string);
+}
+
+// The measuring item and the visible lines use exactly the same font.
+export component CoverLine inherits Text {
+    color: Theme.text-secondary;
+    font-size: 10px;
+    font-weight: 700;
+    wrap: no-wrap;
+    overflow: elide;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Only instantiated while a cover has no artwork. Slint can break a long
+// word even with word-wrap, so each measured row is its own single line.
+component CoverTitle inherits Rectangle {
+    in property <string> title;
+    private property <[string]> lines;
+    private property <length> pitch: max(1px, sample.preferred-height);
+    private property <int> capacity: max(0, floor(self.height / root.pitch));
+    sample := CoverLine {
+        text: "Ag";
+        visible: false;
+        accessible-role: none;
+    }
+    function reflow() {
+        root.lines = PageLayout.cover-lines(root.title, root.width, root.capacity);
+    }
+    init => { root.reflow(); }
+    changed title => { root.reflow(); }
+    changed width => { root.reflow(); }
+    changed capacity => { root.reflow(); }
+
+    for line[index] in root.lines: CoverLine {
+        x: 0px;
+        y: (root.height - root.lines.length * root.pitch) / 2 + index * root.pitch;
+        width: root.width;
+        height: root.pitch;
+        text: line;
+    }
+}
+
+// A cover's poster, or a placeholder with the title until (or unless) one is loaded. What it is
+// given to hold (a cover's watched bar and progress band) lies over the poster, under the frame.
+export component PosterArt inherits Rectangle {
+    in property <image> poster;
+    in property <bool> has-poster;
+    in property <string> title;
+    // The cover clicked last: an accent frame.
+    in property <bool> selected;
+    // Under the mouse: a lighter frame only, so a hovered cover never looks like a second
+    // selection.
+    in property <bool> hovered;
+
+    border-radius: Theme.radius-sm;
+    clip: true;
+    background: @linear-gradient(160deg, Theme.cover-top 0%, Theme.cover-bottom 100%);
+
+    // Keep shelf badges outside the title. A compact info cover can
+    // reclaim some side padding without moving the frame or the actions.
+    in property <length> title-top: 6px;
+    in property <length> title-bottom: 6px;
+    private property <length> inset: clamp(root.width * 0.05, 3px, 6px);
+    if !root.has-poster: CoverTitle {
+        x: root.inset;
+        y: root.title-top;
+        width: max(0px, root.width - 2 * root.inset);
+        height: max(0px, root.height - root.title-top - root.title-bottom);
+        title: root.title;
+    }
+    if root.has-poster: Image {
+        source: root.poster;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+    }
+    @children
+    Rectangle {
+        border-radius: Theme.radius-sm;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? Theme.text-accent
+            : root.hovered ? Theme.cover-frame-hover : Theme.cover-frame;
+    }
+}
+
+component ShelfCoverView inherits Rectangle {
+    in property <ShelfCover> cover;
+    // This is the cover clicked last.
+    private property <bool> selected: root.cover.key == CoversData.selected;
+
+    // Tells Rust this cover is on screen, so it can load the poster. A cover is created when it
+    // scrolls into view, and list lines are reused as the list scrolls, so this runs when the
+    // cover is created and whenever it is given another cover or a new layout.
+    property <string> token: root.cover.key + "#" + root.cover.build;
+    init => {
+        CoversData.cover-shown(root.cover.key, root.cover.build);
+    }
+    changed token => {
+        CoversData.cover-shown(root.cover.key, root.cover.build);
+    }
+
+    width: ShelfMetrics.cover-width;
+    height: ShelfMetrics.cover-height
+        + ShelfMetrics.caption-height * (root.cover.next != "" ? 2 : 1);
+
+    private property <length> watched-height: root.cover.watched ? 16px : 0px;
+    private property <length> year-y: root.watched-height + 5px;
+    private property <length> year-height: 17px;
+    private property <length> progress-height: root.cover.progress != "" ? 16px : 0px;
+
+    PosterArt {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: ShelfMetrics.cover-height;
+        poster: root.cover.poster;
+        has-poster: root.cover.has-poster;
+        title: root.cover.title;
+        title-top: root.cover.label-year != "" ? root.year-y + root.year-height + 4px
+            : max(6px, root.watched-height + 4px);
+        title-bottom: max(6px, root.progress-height + 4px);
+        selected: root.selected || keys.has-focus;
+        hovered: touch.has-hover;
+
+        // A solid green bar across the top, in either scheme (white on it reads at 5:1).
+        if root.cover.watched: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.watched-height;
+            background: #1a7d44;
+            Text {
+                text: "WATCHED";
+                color: #ffffff;
+                font-size: 9px;
+                font-weight: 800;
+                letter-spacing: 1px;
+            }
+        }
+        // A remake can have the same title and no poster art. Reserve
+        // space for the watched bar without hiding the episode below.
+        if root.cover.label-year != "": Rectangle {
+            x: 5px;
+            y: root.year-y;
+            width: 36px;
+            height: root.year-height;
+            border-radius: 3px;
+            background: #09111ee8;
+            Text {
+                text: root.cover.label-year;
+                color: #ffffff;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if root.cover.progress != "": Rectangle {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: root.progress-height;
+            background: #000000b3;
+            // Light on the dark band over the poster, in either scheme.
+            Text {
+                text: root.cover.progress;
+                color: #f0f4f8;
+                font-size: 9px;
+                font-weight: 700;
+            }
+        }
+    }
+
+    Text {
+        x: 0px;
+        y: ShelfMetrics.cover-height + 4px;
+        width: parent.width;
+        height: ShelfMetrics.caption-height - 4px;
+        text: root.cover.title;
+        color: root.selected ? Theme.text-accent
+            : root.cover.watched ? Theme.text-muted
+            : Theme.text-secondary;
+        font-size: 11px;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+
+    if root.cover.next != "": Text {
+        x: 0px;
+        y: ShelfMetrics.cover-height + ShelfMetrics.caption-height;
+        width: parent.width;
+        height: ShelfMetrics.caption-height - 4px;
+        text: root.cover.next;
+        color: Theme.text-muted;
+        font-size: 11px;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keys.focus();
+            CoversData.selected = root.cover.key;
+        }
+        double-clicked => {
+            CoversData.opened(root.cover.key);
+        }
+    }
+
+    // It goes away when a page opens over the shelf, even if the mouse stays where it is.
+    if FocusHistory.layer == 0: Tooltip {
+        text: @markdown("\{root.cover.tooltip}");
+    }
+
+    ItemMenu {
+        keys := ActionFocus {
+            label: root.cover.label;
+            activate => {
+                CoversData.selected = root.cover.key;
+                CoversData.opened(root.cover.key);
+            }
+        }
+        key: root.cover.key;
+        matching-episode: root.cover.matched-episode;
+        next-episode: root.cover.next != "" && !root.cover.matched-episode;
+        watched: root.cover.watched;
+        link-label: root.cover.link-label;
+        has-link: root.cover.has-link;
+    }
+}
+
+// One entry of the shelf list: a section's heading, a genre's heading, or a line of covers on
+// its shelf edge (see `ShelfRow`).
+export component ShelfRowView inherits Rectangle {
+    in property <ShelfRow> line;
+
+    // Covers and their captions: the title, and in Continue Watching the next episode.
+    property <length> covers-height: ShelfMetrics.cover-height
+        + ShelfMetrics.caption-height * (root.line.next-lines ? 2 : 1);
+
+    height: root.line.kind == 0 ? ShelfMetrics.section-height
+        : root.line.kind == 1 ? ShelfMetrics.genre-height
+        : root.covers-height + ShelfMetrics.line-gap;
+
+    if root.line.kind == 0: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        border-width: section-keys.has-focus ? 2px : 0px;
+        border-color: Theme.text-accent;
+        HorizontalLayout {
+            padding-top: 14px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: root.line.title;
+                color: Theme.text-primary;
+                font-size: 18px;
+                font-weight: 800;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Chevron {
+                open: root.line.expanded;
+                size: 12px;
+            }
+            Text {
+                text: root.line.count;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        section-keys := ActionFocus {
+            label: root.line.title + " " + root.line.count;
+            accessible-expandable: true;
+            accessible-expanded: root.line.expanded;
+            activate => { CoversData.section-toggled(root.line.title); }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                section-keys.focus();
+                CoversData.section-toggled(root.line.title);
+            }
+        }
+    }
+
+    if root.line.kind == 1: HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        padding-left: ShelfMetrics.indent;
+        padding-top: 4px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: root.line.title;
+            color: Theme.text-accent;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.line.count;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.line.kind == 2: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        // The shelf edge the covers stand on.
+        Rectangle {
+            x: ShelfMetrics.indent;
+            y: ShelfMetrics.cover-height + 1px;
+            width: parent.width - ShelfMetrics.indent;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.border-subtle;
+        }
+
+        HorizontalLayout {
+            x: ShelfMetrics.indent;
+            y: 0px;
+            width: parent.width - ShelfMetrics.indent;
+            height: root.covers-height;
+            spacing: ShelfMetrics.gap;
+            alignment: start;
+            for cover in root.line.covers: ShelfCoverView {
+                cover: cover;
+            }
+        }
+    }
+}

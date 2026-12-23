@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { FocusHistory } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+import { AboutPage, AboutData } from "about.slint";
+import { BrowsePage } from "browse.slint";
+import { CoverLine } from "covers.slint";
+import { DeletionPage, DeletionData } from "deletion.slint";
+import { DetailsPage, DetailsData } from "details.slint";
+import { SearchProgress, ImdbData } from "imdb_search.slint";
+import { LibraryData } from "library.slint";
+import { MatchCheck, ReviewPage, ReviewData } from "match_review.slint";
+import { DrawnMenuBar, MenuCommand, MenuLine } from "menu_bar.slint";
+import { RematchPage, RematchData } from "rematch.slint";
+import { SaveWarning, SavingData } from "saving.slint";
+import { ScanPopup, DriveQuestion, ScanData } from "scan.slint";
+import { SeriesPage, SeriesData } from "series.slint";
+import { SettingsPage, SettingsData } from "settings.slint";
+import { Sidebar } from "sidebar.slint";
+import { StatisticsBar } from "statistics.slint";
+export { FocusHistory } from "../Controls/common.slint";
+export { Theme } from "../Controls/theme.slint";
+export { AboutData } from "about.slint";
+export { GenreEntry, BrowseData } from "browse.slint";
+export { ShelfMetrics, ShelfCover, ShelfRow, CoversData } from "covers.slint";
+export { DeleteQuestion, DeletionData } from "deletion.slint";
+export { DetailsState, DetailsData } from "details.slint";
+export { ImdbData } from "imdb_search.slint";
+export { SidebarLibraryItem, LibraryData } from "library.slint";
+export { MovieSuggestion, ReviewData } from "match_review.slint";
+export { MenuCommand, MenuLine } from "menu_bar.slint";
+export { CatalogMenus, ItemActions } from "menus.slint";
+export { PageLayout, PlotLayout } from "paging.slint";
+export { RematchCandidateItem, RematchData } from "rematch.slint";
+export { CatalogRow } from "rows.slint";
+export { SavingData } from "saving.slint";
+export { ScanDetail, ScanData } from "scan.slint";
+export { SeriesPanelState, SeriesData } from "series.slint";
+export { SettingsData } from "settings.slint";
+export { SplashWindow } from "splash.slint";
+export { StatisticsData } from "statistics.slint";
+export { TechnicalInfo, TechnicalRow } from "technical.slint";
+
+// An error, or what an action did, over the bottom of the view
+// (beside the sidebar) for a few seconds; it takes no room, and a click puts
+// it away. A deferred message gets its full reading time when shown again.
+component StatusMessage inherits Rectangle {
+    in property <string> text;
+    callback dismiss();
+    height: message.preferred-height;
+    background: Theme.bg-surface;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000059;
+
+    message := HorizontalLayout {
+        padding: 12px;
+        // A file name or path too long for the line breaks across lines (see the folder in
+        // the Scan popup).
+        Text {
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: 13px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.dismiss();
+        }
+    }
+}
+
+// Keyboard events from a stale background focus target must return to the visible dialog.
+component WorkspaceLayout inherits FocusScope {
+    in property <bool> covered;
+    callback refocus();
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
+    capture-key-pressed(event) => {
+        if (root.covered) {
+            root.refocus();
+            return accept;
+        }
+        return reject;
+    }
+    @children
+}
+
+export component MainWindow inherits Window {
+    // Measure on the active renderer without inserting any content into the
+    // visible layout. These inputs are set only during a pagination request.
+    private property <string> sample-text;
+    private property <length> sample-width;
+    public function measure-text(value: string, available: length) -> length {
+        root.sample-text = value;
+        root.sample-width = available;
+        return measurement.preferred-height;
+    }
+    measurement := Text {
+        visible: false;
+        accessible-role: none;
+        width: root.sample-width;
+        text: root.sample-text;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+
+    private property <string> cover-sample;
+    public function measure-cover-line(value: string) -> length {
+        root.cover-sample = value;
+        return cover-measurement.preferred-width;
+    }
+    cover-measurement := CoverLine {
+        visible: false;
+        accessible-role: none;
+        text: root.cover-sample;
+    }
+
+    title: "KinoChest";
+    min-width: 900px;
+    min-height: 470px;
+    // The window opens at this size. Left to the content, it would open as wide as the longest
+    // line of text then on screen: a long status message (a file's path, say) could make it
+    // wider than the screen.
+    preferred-width: 1080px;
+    preferred-height: 550px;
+    background: Theme.bg-root;
+    init => {
+        Theme.apply(Theme.dark);
+    }
+
+    private property <length> sidebar-width: root.width < 1020px ? 194px : 245px;
+    out property <int> shelf-columns: main.shelf-columns;
+
+    // A message (an error, or what an action did), shown over the bottom of the view while
+    // `show-status` (Rust puts it away after a few seconds; a click does too).
+    in-out property <string> status-text: "";
+    in-out property <bool> show-status: false;
+    // Fix Match has its own feedback. A background message can otherwise
+    // cover Close and swallow its click, even when it arrived after opening.
+    in property <int> status-origin;
+    out property <bool> status-deferred: RematchData.shown
+        || root.dialog-layer >= 6 || root.dialog-layer > root.status-origin;
+    callback status-visibility-changed();
+    changed status-deferred => { root.status-visibility-changed(); }
+    // What Settings and Review Matches show of it inside the dialog.
+    private property <string> dialog-status: root.show-status && !root.status-deferred ? root.status-text : "";
+
+    // The order is also the paint order of the dialogs below.
+    out property <int> dialog-layer: SavingData.warning != "" ? 9 : ScanData.drive-question != "" ? 8
+        : AboutData.shown ? 7 : DeletionData.question.visible ? 6
+        : (RematchData.shown || ReviewData.shown || ReviewData.checking) ? 5
+        : SettingsData.shown ? 4 : ScanData.shown ? 3 : DetailsData.state.visible ? 2
+        : SeriesData.state.visible ? 1 : 0;
+    private property <int> refocus-request;
+    changed dialog-layer => {
+        if (root.dialog-layer == 0) {
+            FocusHistory.restore(0);
+            main.focus-search();
+        }
+    }
+    private property <bool> series-visible: SeriesData.state.visible;
+    changed series-visible => {
+        if (!root.series-visible) {
+            SeriesData.reveal-row = -1;
+            SeriesData.closed();
+        }
+    }
+
+    private property <bool> unsorted-enabled: root.dialog-layer == 0
+        && (ImdbData.unsorted-active || ImdbData.can-search);
+    private property <bool> episodes-enabled: root.dialog-layer <= 1
+        && (ImdbData.episodes-active || ImdbData.can-search);
+    private property <bool> ratings-enabled: root.dialog-layer <= 1
+        && (ImdbData.busy || ImdbData.can-search);
+
+    // Help → KinoChest Help: the help file, in the web browser.
+    callback open-help();
+
+    // The menu bar (see `menu_bar.slint`): the lines of its menus, in groups, and Settings.
+    out property <[[MenuLine]]> library-menu: [
+        [
+            {
+                command: MenuCommand.add-library,
+                title: "Add Library…",
+                enabled: !ScanData.running && !DeletionData.recycling && root.dialog-layer == 0,
+            },
+            {
+                command: MenuCommand.rescan,
+                title: "Rescan",
+                enabled: LibraryData.opened && !ScanData.running && root.dialog-layer == 0,
+            },
+        ],
+        [
+            {
+                command: MenuCommand.matches-and-ratings,
+                title: ImdbData.combined-active ? "Cancel IMDb Search" : "Find Matches and Ratings…",
+                enabled: root.dialog-layer == 0 && (ImdbData.combined-active || ImdbData.can-search),
+            },
+            {
+                command: MenuCommand.matches,
+                title: ImdbData.matches-active ? "Cancel Match Search" : "Find Unmatched…",
+                enabled: root.dialog-layer == 0 && (ImdbData.matches-active || ImdbData.can-search),
+            },
+            {
+                command: MenuCommand.unsorted,
+                title: ImdbData.unsorted-label,
+                enabled: root.unsorted-enabled,
+            },
+            {
+                command: MenuCommand.episode-ratings,
+                title: ImdbData.episodes-active ? "Cancel Episode Rating Search" : "Find Missing Episode Ratings…",
+                enabled: root.episodes-enabled,
+            },
+        ],
+        [
+            {
+                command: MenuCommand.export-catalogue,
+                title: "Export Catalogue…",
+                enabled: root.catalogue-idle,
+            },
+            {
+                command: MenuCommand.import-catalogue,
+                title: "Import Catalogue…",
+                enabled: root.catalogue-idle,
+            },
+        ],
+    ];
+    out property <MenuLine> settings-entry: {
+        command: MenuCommand.settings,
+        title: "Settings",
+        enabled: root.dialog-layer < 4,
+    };
+    out property <[[MenuLine]]> help-menu: [
+        [
+            {
+                command: MenuCommand.help,
+                title: "KinoChest Help",
+                enabled: root.dialog-layer == 0,
+            },
+            {
+                command: MenuCommand.about,
+                title: "About KinoChest",
+                enabled: root.dialog-layer < 7,
+            },
+        ],
+    ];
+    private property <bool> catalogue-idle: LibraryData.opened && !ScanData.running && !LibraryData.loading
+        && !LibraryData.catalogue-busy && root.dialog-layer == 0;
+
+    public function run-command(command: MenuCommand) {
+        if (command == MenuCommand.add-library) { LibraryData.add(); }
+        else if (command == MenuCommand.rescan) { ScanData.rescan(); }
+        else if (command == MenuCommand.matches-and-ratings) {
+            if (ImdbData.combined-active) { ImdbData.cancel(); }
+            else { ImdbData.find-matches-and-ratings(); }
+        }
+        else if (command == MenuCommand.matches) {
+            if (ImdbData.matches-active) { ImdbData.cancel(); }
+            else { ImdbData.find-matches(); }
+        }
+        else if (command == MenuCommand.unsorted) { ImdbData.toggle-unsorted(); }
+        else if (command == MenuCommand.episode-ratings) { ImdbData.toggle-episodes(); }
+        else if (command == MenuCommand.export-catalogue) { LibraryData.export-catalogue(); }
+        else if (command == MenuCommand.import-catalogue) { LibraryData.import-catalogue(); }
+        else if (command == MenuCommand.settings) { SettingsData.open(); }
+        else if (command == MenuCommand.help) { root.open-help(); }
+        else if (command == MenuCommand.about) { AboutData.shown = true; }
+    }
+    // Windows shows the menu bar, above the window's content.
+    in property <bool> native-menu-bar;
+
+    public function apply-filters() { main.apply-filters(); }
+    public function reset-browse-scroll() { main.reset-scroll(); }
+
+    if !root.native-menu-bar: DrawnMenuBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        library: root.library-menu;
+        settings: root.settings-entry;
+        help: root.help-menu;
+        run(command) => { root.run-command(command); }
+    }
+
+    // Everything below the menu bar, which stays in reach while a dialog is open.
+    area := Rectangle {
+        x: 0px;
+        y: root.native-menu-bar ? 0px : 40px;
+        width: root.width;
+        height: root.height - self.y;
+
+        workspace := WorkspaceLayout {
+            covered: root.dialog-layer != 0;
+            refocus => { root.refocus-request += 1; }
+
+            sidebar := Sidebar {
+                x: 0px;
+                y: 0px;
+                width: root.sidebar-width;
+                height: workspace.height;
+                short: area.height < 620px;
+                chosen => { root.apply-filters(); }
+            }
+            main := BrowsePage {
+                x: sidebar.width;
+                y: 0px;
+                width: max(0px, workspace.width - self.x);
+                height: max(0px, workspace.height - footer.height);
+                in-front: root.dialog-layer == 0;
+                ratings-enabled: root.ratings-enabled;
+                unsorted-enabled: root.unsorted-enabled;
+            }
+            footer := StatisticsBar {
+                x: main.x;
+                y: main.height;
+                width: main.width;
+            }
+        }
+
+        // The dialogs, in the order they cover each other (see `dialog-layer`).
+        if SeriesData.state.visible: SeriesPage {
+            covered: root.dialog-layer > 1;
+            refocus-request: root.refocus-request;
+            ratings-enabled: root.ratings-enabled;
+        }
+        if DetailsData.state.visible: DetailsPage {
+            covered: root.dialog-layer > 2;
+            refocus-request: root.refocus-request;
+        }
+        if ScanData.shown: ScanPopup {
+            covered: root.dialog-layer > 3;
+            refocus-request: root.refocus-request;
+        }
+        if SettingsData.shown: SettingsPage {
+            covered: root.dialog-layer > 4;
+            refocus-request: root.refocus-request;
+            status: root.dialog-status;
+        }
+        if RematchData.shown: RematchPage {
+            covered: root.dialog-layer > 5;
+            refocus-request: root.refocus-request;
+        }
+        if ReviewData.checking: MatchCheck {
+            covered: root.dialog-layer > 5;
+            refocus-request: root.refocus-request;
+        }
+        if ReviewData.shown && !RematchData.shown: ReviewPage {
+            covered: root.dialog-layer > 5;
+            refocus-request: root.refocus-request;
+            status: root.dialog-status;
+        }
+        if DeletionData.question.visible: DeletionPage {
+            covered: root.dialog-layer > 6;
+            refocus-request: root.refocus-request;
+        }
+        if AboutData.shown: AboutPage {
+            covered: root.dialog-layer > 7;
+            refocus-request: root.refocus-request;
+        }
+
+        if root.dialog-layer == 0 && (ImdbData.busy || ImdbData.checking) && !root.show-status: SearchProgress {
+            property <length> room: root.width - root.sidebar-width;
+            width: min(566px, self.room - 34px);
+            x: root.sidebar-width + (self.room - self.width) / 2;
+            y: main.height - self.height - 18px;
+        }
+        if root.dialog-layer != 4 && !ReviewData.checking && !ReviewData.shown && root.dialog-status != "": StatusMessage {
+            property <length> room: root.width - root.sidebar-width;
+            width: max(160px, min(640px, self.room - 48px));
+            x: root.sidebar-width + (self.room - self.width) / 2;
+            y: (root.dialog-layer == 0 ? main.height : workspace.height) - self.height - 18px;
+            text: root.dialog-status;
+            dismiss => { root.show-status = false; }
+        }
+
+        if ScanData.drive-question != "": DriveQuestion {
+            covered: root.dialog-layer > 8;
+            refocus-request: root.refocus-request;
+        }
+        if SavingData.warning != "": SaveWarning {
+            covered: root.dialog-layer > 9;
+            refocus-request: root.refocus-request;
+        }
+    }
+}

@@ -1,0 +1,272 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, Card, LineEdit, ModalScrim } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { SettingsData } from "settings.slint";
+
+export struct RematchCandidateItem {
+    imdb-id: string,
+    label: string,
+}
+
+export global RematchData {
+    in-out property <bool> shown: false;
+    in-out property <int> session: 0;
+    in-out property <string> record-key: "";
+    // What Fix Match is for: "File: " and the file's name, or "Show: " and a show's title.
+    in-out property <string> subject: "";
+    in-out property <string> query: "";
+    in-out property <string> year: "";
+    in-out property <string> pasted-id: "";
+    in-out property <string> status: "";
+    in-out property <string> input-error: "";
+    in-out property <[RematchCandidateItem]> candidates: [];
+    callback search(string, string);
+    callback capture(string);
+    // Close only after the selection has been checked and accepted.
+    callback apply(string, string) -> bool;
+
+    // Public, with `open`, for Fix Match chosen in a context menu (see `ItemActions`).
+    public function hint(is-episode: bool) -> string {
+        if (is-episode) {
+            let service = SettingsData.tvdb-key != "" ? "TVDb" : (SettingsData.tmdb-token != "" ? "TMDB" : "OMDb");
+            let choice = SettingsData.tmdb-token != "" ? "the episode’s IMDb ID or TMDB page" : "the episode’s IMDb ID";
+            return "Search " + service + " by show title. KinoChest uses the season and episode you corrected, or the numbers in the filename. To change the episode, paste " + choice + " below.";
+        }
+        if (SettingsData.tmdb-token != "") {
+            return "Search TMDB by title, or paste a TMDB page address or ID (tmdb:movie/603), or an IMDb ID or URL (tt0133093), in the box under the search.";
+        }
+        return "Search by title, or paste an IMDb ID or URL in the box under the search (e.g. tt0133093).";
+    }
+
+    // Fix Match for every episode of a show, from its context menu.
+    public function show-hint() -> string {
+        let service = SettingsData.tvdb-key != "" ? "TVDb" : (SettingsData.tmdb-token != "" ? "TMDB" : "OMDb");
+        return "Search " + service + " by show title or paste the show’s address or ID below. This applies to the entire series. KinoChest keeps your corrected episode numbers and reads the others from the filenames.";
+    }
+
+    public function open(key: string, filename: string, hint: string) {
+        self.open-for(key, "File: " + filename, hint);
+    }
+
+    // A show's Fix Match (`key`: its cover key), for every episode; `show` names it.
+    public function open-show(key: string, show: string) {
+        self.open-for(key, "Show: " + show, self.show-hint());
+    }
+
+    // Discard stale replies on edits, credential changes or Close.
+    public function invalidate() {
+        self.session += 1;
+        self.candidates = [];
+        self.input-error = "";
+        self.status = "";
+    }
+
+    public function credentials-changed() {
+        SettingsData.key-revision += 1;
+        if (self.shown) {
+            self.invalidate();
+            self.status = "The available services changed. Search again for updated matches.";
+        }
+    }
+
+    function open-for(key: string, subject: string, hint: string) {
+        self.session += 1;
+        self.capture(key);
+        self.record-key = key;
+        self.subject = subject;
+        self.query = "";
+        self.year = "";
+        self.pasted-id = "";
+        self.input-error = "";
+        self.status = hint;
+        self.candidates = [];
+        self.shown = true;
+    }
+}
+
+// Fix Match: search TVDb, TMDB, or OMDb, or enter an ID.
+export component RematchPage inherits ModalScrim {
+    focus-start => { match-search.focus(); }
+    dismiss => {
+        RematchData.invalidate();
+        RematchData.shown = false;
+    }
+    layer: 5;
+
+    function search() {
+        if (RematchData.query == "") { return; }
+        RematchData.input-error = "";
+        RematchData.search(RematchData.query, RematchData.year);
+    }
+    function apply-id() {
+        if (RematchData.pasted-id == "") { return; }
+        if (RematchData.apply(RematchData.record-key, RematchData.pasted-id)) {
+            RematchData.shown = false;
+        }
+    }
+
+    Card {
+        width: min(600px, root.width - 32px);
+        // Room for the two rows above the results and Close below them.
+        height: min(500px, root.height - 38px);
+
+        // Keep scrolling content and wrapped messages in their own area.
+        // Close remains outside the scroll viewport and its hit area.
+        VerticalBox {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height - 59px;
+            padding: 22px;
+            spacing: 12px;
+
+            Text {
+                text: "Fix Match";
+                color: Theme.text-primary;
+                font-size: 16px;
+                font-weight: 700;
+            }
+
+            Text {
+                text: RematchData.subject;
+                color: Theme.text-muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+
+            // The two ways to fix the match, one under the other.
+            VerticalLayout {
+                spacing: 8px;
+
+                // Option 1: search by title and optional year (TVDb, TMDB, then OMDb for
+                // an episode; TMDB, then OMDb for a movie: those with a key)
+                HorizontalBox {
+                    spacing: 8px;
+                    padding: 0px;
+                    match-search := LineEdit {
+                        layer: 5;
+                        placeholder-text: "Search title (e.g. The Office)";
+                        text <=> RematchData.query;
+                        edited => { RematchData.invalidate(); }
+                        accepted => { root.search(); }
+                        horizontal-stretch: 1;
+                        height: 34px;
+                    }
+                    LineEdit {
+                        layer: 5;
+                        placeholder-text: "Year";
+                        text <=> RematchData.year;
+                        edited => { RematchData.invalidate(); }
+                        accepted => { root.search(); }
+                        width: 78px;
+                        height: 34px;
+                    }
+                    Button {
+                        layer: 5;
+                        text: "Search";
+                        primary: true;
+                        enabled: RematchData.query != "";
+                        height: 34px;
+                        clicked => { root.search(); }
+                    }
+                }
+
+                // Option 2: an IMDb ID or URL (movie, series, or episode), a TVDb show's
+                // page address or ID, or a TMDB page address or ID
+                HorizontalBox {
+                    spacing: 8px;
+                    padding: 0px;
+                    LineEdit {
+                        layer: 5;
+                        placeholder-text: "Or paste an IMDb, TVDb, or TMDB address or ID";
+                        text <=> RematchData.pasted-id;
+                        edited => { RematchData.input-error = ""; }
+                        accepted => { root.apply-id(); }
+                        horizontal-stretch: 1;
+                        height: 34px;
+                    }
+                    Button {
+                        layer: 5;
+                        text: "Apply ID";
+                        primary: true;
+                        enabled: RematchData.pasted-id != "";
+                        height: 34px;
+                        clicked => { root.apply-id(); }
+                    }
+                }
+            }
+
+            // Wrapped diagnostics may have a large intrinsic minimum height.
+            // Constrain their viewport instead of the whole column.
+            Rectangle {
+                height: min(66px, match-message.preferred-height);
+                clip: true;
+                match-message := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: RematchData.input-error != "" ? RematchData.input-error : RematchData.status;
+                    color: RematchData.input-error != "" ? Theme.text-primary : Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+            }
+
+            ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                VerticalBox {
+                    spacing: 6px;
+                    padding: 0px;
+                    alignment: start;
+                    for cand in RematchData.candidates: Rectangle {
+                        background: Theme.bg-surface-alt;
+                        border-radius: Theme.radius-sm;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalBox {
+                            padding: 8px;
+                            Text {
+                                text: cand.label + "  [" + cand.imdb-id + "]";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Button {
+                                layer: 5;
+                                text: "Select";
+                                clicked => {
+                                    if (RematchData.apply(RematchData.record-key, cand.imdb-id)) {
+                                        RematchData.shown = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 22px;
+            y: parent.height - 69px;
+            width: parent.width - 44px;
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        match-close := Button {
+            x: parent.width - self.width - 22px;
+            y: parent.height - self.height - 22px;
+            width: 76px;
+            height: 34px;
+            layer: 5;
+            text: "Close";
+            clicked => { root.dismiss(); }
+        }
+    }
+}

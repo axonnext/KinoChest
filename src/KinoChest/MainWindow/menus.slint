@@ -1,0 +1,107 @@
+import { FocusHistory } from "../Controls/common.slint";
+
+// A search or catalogue can be replaced while a context menu is still open.
+export global CatalogMenus {
+    in-out property <int> search-revision: 0;
+    in-out property <int> catalog-revision: 0;
+}
+
+// What can be done with a movie, a show or an episode wherever it is listed: on the shelves, in the
+// list, on a show's page or on an info page. The string is a record key, or a show's cover key.
+export global ItemActions {
+    // Opens the file in the operating system's default media player (no in-app playback).
+    callback play(string);
+    callback open-details(string);
+    callback open-link(string);
+    callback toggle-watched(string);
+    // A choice in a context menu (right click) on a cover, a row in the list, or an episode in
+    // the series panel: the item's key (a record key, or a cover key) and the action (play, info,
+    // episodes, link, reveal, watched, fix, delete; see `ItemMenu`).
+    callback menu-chosen(string, string);
+}
+
+// The context menu a right click opens on a cover, a row in the list, or an episode in the series
+// panel, the same for a movie, a series, and an episode: Play, Info, its link, Reveal in Folder,
+// Mark as Watched (or Unwatched), Fix Match…, and Delete. When a series names a specific
+// episode, only Play and Reveal target that file. Delete asks first (Proceed or Abort),
+// then moves the files to the Recycle Bin. Rust is
+// told the item's key (a record key, or a cover key) and the action: play, info, link, reveal,
+// watched, fix, delete.
+export component ItemMenu inherits ContextMenuArea {
+    in property <bool> matching-episode: false;
+    in property <bool> next-episode: false;
+    private property <bool> names-episode: root.matching-episode || root.next-episode;
+    in property <int> layer;
+    in property <string> key;
+    in property <bool> watched;
+    // The link's item, named for its site as an info page names it ("Open on IMDb", "Open on
+    // TVDb").
+    in property <string> link-label;
+    in property <bool> has-link;
+
+    // Layer zero is the catalogue. A menu in the open season belongs
+    // to its own episode and is independent of the search behind it.
+    property <int> search-revision: root.layer == 0 ? CatalogMenus.search-revision : 0;
+    changed search-revision => { root.close(); }
+    // A different library or a replacement file can reuse the very same
+    // relative path, including on an open season page.
+    property <int> catalog-revision: CatalogMenus.catalog-revision;
+    changed catalog-revision => { root.close(); }
+    changed key => { root.close(); }
+
+    function choose(action: string) {
+        if (root.layer == FocusHistory.layer) { ItemActions.menu-chosen(root.key, action); }
+    }
+
+    Menu {
+        MenuItem {
+            title: root.next-episode ? "Play Next Episode"
+                : root.matching-episode ? "Play Matching Episode" : "Play";
+            activated => {
+                root.choose(root.names-episode ? "play-match" : "play");
+            }
+        }
+        MenuItem {
+            title: "Info";
+            activated => {
+                root.choose("info");
+            }
+        }
+        MenuItem {
+            title: root.link-label;
+            enabled: root.has-link;
+            activated => {
+                root.choose("link");
+            }
+        }
+        MenuItem {
+            title: root.names-episode ? "Reveal Episode in Folder" : "Reveal in Folder";
+            activated => {
+                root.choose(root.names-episode ? "reveal-match" : "reveal");
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: root.names-episode
+                ? (root.watched ? "Mark Series as Unwatched" : "Mark Series as Watched")
+                : (root.watched ? "Mark as Unwatched" : "Mark as Watched");
+            activated => {
+                root.choose("watched");
+            }
+        }
+        MenuItem {
+            title: root.names-episode ? "Fix Series Match…" : "Fix Match…";
+            activated => {
+                root.choose("fix");
+            }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: root.names-episode ? "Delete Entire Series…" : "Delete";
+            activated => {
+                root.choose("delete");
+            }
+        }
+    }
+    @children
+}

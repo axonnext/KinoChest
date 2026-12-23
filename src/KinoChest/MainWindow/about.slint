@@ -1,0 +1,169 @@
+import { AboutSlint, HorizontalBox } from "std-widgets.slint";
+import { Button, Card, ModalScrim } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+
+export global AboutData {
+    in-out property <bool> shown: false;
+    in property <string> version: "";
+    // The credit IMDb asks of software that uses its files, for About KinoChest.
+    in property <string> imdb-credit: "";
+    callback open-licence();
+}
+
+// About KinoChest, in the Help menu (carries the AboutSlint attribution).
+export component AboutPage inherits ModalScrim {
+    focus-start => { about-close.focus(); }
+    dismiss => { AboutData.shown = false; }
+    layer: 7;
+
+    Card {
+        width: min(664px, root.width - 32px);
+        height: min(436px, root.height - 32px);
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                height: 68px;
+                spacing: 14px;
+                Image {
+                    source: @image-url("../../../Help/icon.png");
+                    width: 62px;
+                    height: 62px;
+                    image-fit: contain;
+                    accessible-label: "KinoChest";
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    Text {
+                        text: "KinoChest";
+                        color: Theme.text-primary;
+                        font-size: 26px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Version " + AboutData.version + "   ·   © 2026 Michael Lauzon";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                    }
+                }
+                Rectangle {
+                    width: 144px;
+                    background: #fff;
+                    border-radius: Theme.radius-md;
+                    Image {
+                        source: @image-url("../../../Help/gplv3.png");
+                        width: 118px;
+                        height: 59px;
+                        image-fit: contain;
+                        accessible-label: "GNU GPLv3";
+                    }
+                }
+            }
+            Text {
+                text: "KinoChest is licensed under the GNU General Public License, version 3 only (GPLv3).";
+                color: Theme.text-primary;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                height: 142px;
+                spacing: 12px;
+                Rectangle {
+                    width: (parent.width - 12px) / 2;
+                    background: Theme.bg-surface-alt;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    AboutSlint {
+                        y: 2px;
+                        width: parent.width - 16px;
+                        height: 108px;
+                    }
+                    Text {
+                        y: parent.height - 31px;
+                        width: parent.width;
+                        height: 20px;
+                        text: "Desktop interface built with Slint";
+                        horizontal-alignment: center;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                    }
+                }
+                Rectangle {
+                    width: (parent.width - 12px) / 2;
+                    background: Theme.bg-surface-alt;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    Image {
+                        source: @image-url("../../../Help/axon-next.png");
+                        y: 16px;
+                        width: 246px;
+                        height: 82px;
+                        image-fit: contain;
+                        accessible-label: "AXON Next";
+                    }
+                    Text {
+                        y: parent.height - 31px;
+                        width: parent.width;
+                        height: 20px;
+                        text: "AXON Next catalogues and settings";
+                        horizontal-alignment: center;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                alignment: center;
+                HorizontalLayout {
+                    height: 18px;
+                    spacing: 12px;
+                    Image {
+                        source: @image-url("../../../assets/tmdb-logo.svg");
+                        width: 142px;
+                        height: 12px;
+                        image-fit: contain;
+                        accessible-label: "TMDB";
+                    }
+                    Text {
+                        text: "Movie and TV information from TMDB, TVDb and OMDb.";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                }
+                Text {
+                    text: "This product uses the TMDB API but is not endorsed or certified by TMDB.";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: AboutData.imdb-credit;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                Button {
+                    layer: 7;
+                    text: "Read GPLv3";
+                    clicked => { AboutData.open-licence(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                about-close := Button {
+                    layer: 7;
+                    text: "Close";
+                    primary: true;
+                    clicked => { AboutData.shown = false; }
+                }
+            }
+        }
+    }
+}

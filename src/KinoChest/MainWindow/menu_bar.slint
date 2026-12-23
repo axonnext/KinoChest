@@ -1,0 +1,140 @@
+// The menu bar: the Library menu, Settings, which opens its window with one click, and the Help menu.
+// Slint's own menu bar only takes menus, so the window describes its entries (see `MainWindow`). On
+// Windows they are the window's own menu bar (see `menu_bar.rs`); anywhere else `DrawnMenuBar` draws
+// them, with the look and the sizes of Slint's.
+import { Palette } from "std-widgets.slint";
+import { Theme } from "../Controls/theme.slint";
+
+export enum MenuCommand {
+    add-library,
+    rescan,
+    matches-and-ratings,
+    matches,
+    unsorted,
+    episode-ratings,
+    export-catalogue,
+    import-catalogue,
+    settings,
+    help,
+    about,
+}
+
+export struct MenuLine {
+    command: MenuCommand,
+    title: string,
+    enabled: bool,
+}
+
+component BarEntry {
+    in property <string> title;
+    in property <bool> enabled: true;
+    callback pressed();
+    min-width: box.min-width;
+
+    box := Rectangle {
+        height: self.preferred-height;
+        border-radius: 3px;
+
+        touch := TouchArea {
+            accessible-role: button;
+            accessible-label: root.title;
+            accessible-enabled: root.enabled;
+            accessible-action-default => { if (root.enabled) { root.pressed(); } }
+
+            HorizontalLayout {
+                padding-top: 4px;
+                padding-bottom: 6px;
+                padding-left: 11px;
+                padding-right: 11px;
+                label := Text {
+                    text: root.title;
+                    color: Palette.foreground;
+                    accessible-role: none;
+                }
+            }
+
+            // Menus open on the press, as they do on every menu bar.
+            pointer-event(event) => {
+                if (root.enabled && event.kind == PointerEventKind.down) { root.pressed(); }
+            }
+        }
+    }
+
+    states [
+        pressed when touch.pressed: {
+            box.background: Theme.fluent-pressed;
+            label.color: Theme.fluent-text-secondary;
+        }
+        hover when touch.has-hover: { box.background: Theme.fluent-line; }
+    ]
+}
+
+// A menu of up to three groups of lines, with separators between them.
+component BarMenu inherits ContextMenuArea {
+    in property <[[MenuLine]]> groups;
+    callback run(command: MenuCommand);
+    width: 0px;
+    height: 0px;
+    // It opens from the bar, not with a right click.
+    enabled: false;
+
+    Menu {
+        for line in root.groups[0]: MenuItem {
+            title: line.title;
+            enabled: line.enabled;
+            // Something else may have begun while the menu was open.
+            activated => { if (line.enabled) { root.run(line.command); } }
+        }
+        MenuSeparator { }
+        for line in root.groups[1]: MenuItem {
+            title: line.title;
+            enabled: line.enabled;
+            activated => { if (line.enabled) { root.run(line.command); } }
+        }
+        MenuSeparator { }
+        for line in root.groups[2]: MenuItem {
+            title: line.title;
+            enabled: line.enabled;
+            activated => { if (line.enabled) { root.run(line.command); } }
+        }
+    }
+}
+
+export component DrawnMenuBar inherits Rectangle {
+    in property <[[MenuLine]]> library;
+    in property <MenuLine> settings;
+    in property <[[MenuLine]]> help;
+    callback run(command: MenuCommand);
+    height: 40px;
+
+    HorizontalLayout {
+        alignment: start;
+
+        BarEntry {
+            title: "Library";
+            pressed => { library-menu.show({ x: self.x, y: root.height }); }
+        }
+        BarEntry {
+            title: root.settings.title;
+            enabled: root.settings.enabled;
+            pressed => { root.run(root.settings.command); }
+        }
+        BarEntry {
+            title: "Help";
+            pressed => { help-menu.show({ x: self.x, y: root.height }); }
+        }
+    }
+
+    library-menu := BarMenu {
+        x: 0px;
+        y: 0px;
+        groups: root.library;
+        run(command) => { root.run(command); }
+    }
+    help-menu := BarMenu {
+        x: 0px;
+        y: 0px;
+        groups: root.help;
+        run(command) => { root.run(command); }
+    }
+}

@@ -1,0 +1,65 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Button, Card, ModalScrim } from "../Controls/common.slint";
+import { ScrollView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+
+export global SavingData {
+    // Catalog changes not yet written.
+    in-out property <bool> saving: false;
+    // What could not be saved when the window was asked to close, or nothing to say.
+    in-out property <string> warning;
+    callback retry();
+    callback leave();
+    callback stay();
+}
+
+// Asked before the app closes with changes it could not save.
+export component SaveWarning inherits ModalScrim {
+    layer: 9;
+    focus-start => { keep-editing.focus(); }
+    dismiss => { SavingData.stay(); }
+    Card {
+        width: min(root.width - 36px, 560px);
+        height: min(root.height - 44px, 276px);
+        VerticalBox {
+            padding: 18px;
+            spacing: 10px;
+            Text {
+                text: "Unsaved changes";
+                color: Theme.text-primary;
+                font-size: 17px;
+                font-weight: 700;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    Text {
+                        text: SavingData.warning + "\n\nIf you exit now, queued saves may still finish. Any changes that cannot be saved will be lost.";
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalBox {
+                padding: 0px;
+                alignment: end;
+                keep-editing := Button {
+                    layer: 9;
+                    text: "Keep editing";
+                    clicked => { SavingData.stay(); }
+                }
+                Button {
+                    layer: 9;
+                    text: "Retry saves";
+                    clicked => { SavingData.retry(); }
+                }
+                exit-anyway := Button {
+                    layer: 9;
+                    text: "Exit anyway";
+                    clicked => { SavingData.leave(); }
+                }
+            }
+        }
+    }
+}

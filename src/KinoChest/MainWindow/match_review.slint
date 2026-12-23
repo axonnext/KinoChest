@@ -1,0 +1,386 @@
+import { HorizontalBox, ProgressIndicator, VerticalBox } from "std-widgets.slint";
+import { Button, Card, FocusBookmark, FocusHistory, LineEdit, ModalScrim } from "../Controls/common.slint";
+import { ListView } from "../Controls/scrolling.slint";
+import { Theme } from "../Controls/theme.slint";
+import { ImdbData } from "imdb_search.slint";
+
+export struct MovieSuggestion {
+    source-index: int,
+    // These are the original titles. The displayed title includes the episode number.
+    show-title: string,
+    show-years: string,
+    episode-title: string,
+    file: string,
+    title: string,
+    detail: string,
+    reason: string,
+    television: bool,
+    alternative: bool,
+    selected: bool,
+}
+
+export global ReviewData {
+    in-out property <bool> shown: false;
+    in-out property <bool> checking: false;
+    in-out property <string> summary: "";
+    in-out property <[MovieSuggestion]> suggestions: [];
+    in-out property <[MovieSuggestion]> rows: [];
+    in-out property <int> filter;
+    in-out property <string> query;
+    in-out property <int> movie-count;
+    in-out property <int> tv-count;
+    in-out property <int> selected-count: 0;
+    in-out property <int> selected-tv: 0;
+    in-out property <string> selection-summary: "";
+    in-out property <int> hidden-count;
+    out property <int> shown-selected: self.selected-count - self.hidden-count;
+    in property <bool> bulk-available;
+    in-out property <[MovieSuggestion]> undo-rows: [];
+    out property <bool> can-undo: self.undo-rows.length > 0;
+    callback filter-rows(int, string);
+    callback select-rows(bool);
+    callback undo();
+    callback toggle(int);
+    callback open-title(int);
+    callback apply();
+    callback dismiss();
+}
+
+// Selection belongs to the model. A standard CheckBox would overwrite its
+// checked binding on click and could display a stale choice after a conflict.
+component MovieReviewRow inherits Rectangle {
+    in property <MovieSuggestion> suggestion;
+    callback toggle();
+    callback open-title();
+    background: root.suggestion.selected ? Theme.bg-accent-subtle
+        : hit.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+    border-color: choice.has-focus || root.suggestion.selected ? Theme.text-accent : Theme.border-subtle;
+    border-width: choice.has-focus ? 2px : 1px;
+    border-radius: Theme.radius-md;
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        Rectangle {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        border-width: 1px;
+                        border-radius: 4px;
+                        border-color: root.suggestion.selected ? Theme.text-accent : Theme.text-secondary;
+                        background: root.suggestion.selected ? Theme.text-accent : Theme.bg-surface;
+                        if root.suggestion.selected: Path {
+                            width: 16px;
+                            height: 16px;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            stroke: Theme.bg-surface;
+                            stroke-width: 2px;
+                            commands: "M 2 8 L 6.5 12.5 L 14 3.5";
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text {
+                        text: root.suggestion.title;
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.suggestion.file;
+                        font-size: 13px;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.suggestion.detail;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.suggestion.reason;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.text-accent;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            choice := FocusScope {
+                enabled: FocusHistory.layer == 5;
+                accessible-role: checkbox;
+                accessible-label: root.suggestion.file + " — " + root.suggestion.title + " — " + root.suggestion.reason
+                    + (root.suggestion.alternative ? " — " + root.suggestion.detail : "");
+                accessible-enabled: self.enabled;
+                accessible-checkable: true;
+                accessible-checked: root.suggestion.selected;
+                accessible-action-default => { if (choice.enabled) { root.toggle(); } }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.toggle();
+                        return accept;
+                    }
+                    return reject;
+                }
+                FocusBookmark {
+                    focused: choice.has-focus;
+                    restore => { if (choice.enabled) { choice.focus(); } }
+                }
+                hit := TouchArea {
+                    enabled: choice.enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        choice.focus();
+                        root.toggle();
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                layer: 5;
+                text: "IMDb";
+                screen-reader-label: "Open " + root.suggestion.title + " on IMDb";
+                width: 76px;
+                height: 32px;
+                clicked => { root.open-title(); }
+            }
+        }
+    }
+}
+
+// The reviewed selection is fixed while the worker checks the files.
+export component MatchCheck inherits ModalScrim {
+    layer: 5;
+    focus-start => { stop-check.focus(); }
+    dismiss => { ImdbData.cancel(); }
+    Card {
+        width: min(root.width - 48px, 500px);
+        height: progress-content.preferred-height;
+        progress-content := VerticalBox {
+            padding: 20px;
+            spacing: 14px;
+            Text {
+                text: "Checking selected matches";
+                color: Theme.text-primary;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Text {
+                text: "KinoChest is checking that the files still match your selection. Cancelling leaves your matches unchanged.";
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            ProgressIndicator { indeterminate: true; }
+            HorizontalBox {
+                alignment: end;
+                stop-check := Button {
+                    layer: 5;
+                    text: "Cancel";
+                    screen-reader-label: "Cancel match verification";
+                    clicked => { ImdbData.cancel(); }
+                }
+            }
+        }
+    }
+}
+
+// A completed search waits behind any single-file Fix Match already open.
+// Keep the controls outside the list so a long path never hides the actions.
+export component ReviewPage inherits ModalScrim {
+    // A message shown inside the dialog, clear of its buttons.
+    in property <string> status;
+    layer: 5;
+    focus-start => { review-search.focus(); }
+    dismiss => { ReviewData.dismiss(); }
+
+    Card {
+        width: min(940px, root.width - 40px);
+        height: min(750px, root.height - 40px);
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Text {
+                text: "Review Matches";
+                font-size: 18px;
+                font-weight: 700;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: ReviewData.summary;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 34px;
+                review-search := LineEdit {
+                    layer: 5;
+                    placeholder-text: "Search titles, filenames or IMDb IDs";
+                    text <=> ReviewData.query;
+                    horizontal-stretch: 1;
+                    edited(value) => {
+                        ReviewData.filter-rows(ReviewData.filter, value);
+                        review-list.content-y = 0;
+                    }
+                }
+                Button {
+                    layer: 5;
+                    text: "Clear";
+                    enabled: ReviewData.query != "";
+                    clicked => {
+                        ReviewData.filter-rows(ReviewData.filter, "");
+                        review-list.content-y = 0;
+                        review-search.focus();
+                    }
+                }
+                Button {
+                    layer: 5;
+                    text: "All (" + ReviewData.suggestions.length + ")";
+                    primary: ReviewData.filter == 0;
+                    clicked => {
+                        ReviewData.filter-rows(0, ReviewData.query);
+                        review-list.content-y = 0;
+                    }
+                }
+                Button {
+                    layer: 5;
+                    text: "Movies (" + ReviewData.movie-count + ")";
+                    primary: ReviewData.filter == 1;
+                    clicked => {
+                        ReviewData.filter-rows(1, ReviewData.query);
+                        review-list.content-y = 0;
+                    }
+                }
+                Button {
+                    layer: 5;
+                    text: "Television (" + ReviewData.tv-count + ")";
+                    primary: ReviewData.filter == 2;
+                    clicked => {
+                        ReviewData.filter-rows(2, ReviewData.query);
+                        review-list.content-y = 0;
+                    }
+                }
+                Button {
+                    layer: 5;
+                    text: "Selected (" + ReviewData.selected-count + ")";
+                    primary: ReviewData.filter == 3;
+                    clicked => {
+                        ReviewData.filter-rows(3, ReviewData.query);
+                        review-list.content-y = 0;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 30px;
+                Text {
+                    text: "Showing " + ReviewData.rows.length + " of " + ReviewData.suggestions.length
+                        + "  ·  " + ReviewData.shown-selected + " selected here";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Button {
+                    layer: 5;
+                    text: "Undo";
+                    screen-reader-label: "Undo the last group selection or clearance";
+                    enabled: ReviewData.can-undo;
+                    clicked => { ReviewData.undo(); }
+                }
+                Button {
+                    layer: 5;
+                    text: "Select Shown";
+                    screen-reader-label: "Select shown matches, skipping possible matches that need individual review";
+                    enabled: ReviewData.bulk-available;
+                    clicked => { ReviewData.select-rows(true); }
+                }
+                Button {
+                    layer: 5;
+                    text: "Clear Shown";
+                    screen-reader-label: "Untick all " + ReviewData.shown-selected + " selections in this view";
+                    enabled: ReviewData.shown-selected > 0;
+                    clicked => { ReviewData.select-rows(false); }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                review-list := ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    for proposed in ReviewData.rows: VerticalLayout {
+                        width: max(1px, review-list.visible-width - 12px);
+                        padding-bottom: 7px;
+                        MovieReviewRow {
+                            suggestion: proposed;
+                            toggle => { ReviewData.toggle(proposed.source-index); }
+                            open-title => { ReviewData.open-title(proposed.source-index); }
+                        }
+                    }
+                }
+                if ReviewData.rows.length == 0: Text {
+                    text: ReviewData.query != "" ? "No matches in this view. Clear the search or change the filter."
+                        : ReviewData.filter == 3 ? "No matches selected. Choose All to return to the list."
+                        : "No suggestions in this view. Choose All to return to the list.";
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.status != ""
+                        ? root.status : ReviewData.selected-count > 0
+                        ? "Selected  ·  " + ReviewData.selection-summary
+                          + (ReviewData.hidden-count > 0 ? "  ·  " + ReviewData.hidden-count + " hidden by filters" : "")
+                        : "Select a row to include it. Only selected matches will be saved.";
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    max-height: 40px;
+                    overflow: elide;
+                }
+                movie-cancel := Button {
+                    layer: 5;
+                    text: "Cancel";
+                    height: 34px;
+                    clicked => { ReviewData.dismiss(); }
+                }
+                movie-apply := Button {
+                    layer: 5;
+                    text: (ReviewData.hidden-count > 0 ? "Review Selected (" : "Apply Selected (")
+                        + ReviewData.selected-count + ")";
+                    primary: true;
+                    enabled: ReviewData.selected-count > 0;
+                    height: 34px;
+                    clicked => {
+                        if (ReviewData.hidden-count > 0) {
+                            ReviewData.filter-rows(3, "");
+                            review-list.content-y = 0;
+                        } else if (ReviewData.selected-count > 0) {
+                            ReviewData.apply();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

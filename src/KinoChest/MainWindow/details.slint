@@ -1,0 +1,366 @@
+import { Button, Card, ComboBox, ModalScrim, RatingBadge, ScoreBadge } from "../Controls/common.slint";
+import { Theme } from "../Controls/theme.slint";
+import { PosterArt } from "covers.slint";
+import { ItemActions } from "menus.slint";
+import { ReadingPane } from "paging.slint";
+import { RematchData } from "rematch.slint";
+import { TechnicalCard, TechnicalInfo } from "technical.slint";
+
+export struct DetailsState {
+    visible: bool,
+    record-key: string,
+    manual-match: bool,
+    // `movieName (year)`, or an episode's own name (for an episode without one,
+    // `tvShowName (S02E05, year)`).
+    headline: string,
+    tooltip: string,
+    show-tooltip: string,
+    // Under an episode's name: `tvShowName (S02E05, year)`; empty otherwise.
+    show-line: string,
+    imdb-rating: string,
+    // Rotten Tomatoes' score ("83%") and Metacritic's out of 100 ("73"), from OMDb; empty when
+    // there is none.
+    rotten-tomatoes: string,
+    metacritic: string,
+    runtime: string,
+    genre: string,
+    plot: string,
+    imdb-url: string,
+    // The button for `imdb-url`, named for the site: a movie's page ("Open on IMDb", else "Open
+    // on TMDB"), or an episode's own page ("Open on TVDb", else "Open on IMDb", else "Open on
+    // TMDB"; its series' page is Series Info's, on the series' page).
+    link-label: string,
+    // The file's name, for Fix Match only (the info page shows titles, never file names).
+    raw-filename: string,
+    file-size: string,
+    watched: bool,
+    // A TV episode (its shelf chooser moves the whole series; Fix Match words its hint for it).
+    is-episode: bool,
+    // Set only once a background check has found the file gone; until then the file is assumed
+    // to be where the catalog says (Play checks again before launching).
+    file-missing: bool,
+    // The poster (the series' poster for an episode), once it has been loaded.
+    poster: image,
+    has-poster: bool,
+    // The genre chooser's heading: "Series genre section" for an episode (it moves the whole
+    // series), the default for a movie. Entry 0 of the choices is "Automatic (<genre>)".
+    shelf-label: string,
+    shelf-options: [string],
+    shelf-index: int,
+}
+
+export global DetailsData {
+    // A title's info page (hidden until one is opened): a movie's, or an episode's, which opens
+    // over its series panel.
+    in-out property <DetailsState> state;
+    in-out property <TechnicalInfo> technical;
+    callback reveal(string);
+    // A shelf was chosen in the info page's chooser (record key, choice; for an episode it
+    // moves the whole series).
+    callback shelf-chosen(string, int);
+}
+
+// The title comes first. Its full text stays available on hover even for a
+// title that is longer than the window, as on the shelf.
+export component InfoTitle inherits Rectangle {
+    in property <string> tooltip;
+    in property <string> title;
+    out property <length> title-size: 21px;
+    height: 30px;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.title;
+        font-size: root.title-size;
+        font-weight: 700;
+        color: Theme.text-primary;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    Tooltip { text: @markdown("\{root.tooltip}"); }
+}
+
+export component InfoLine inherits Rectangle {
+    in property <string> tooltip: root.text;
+    in property <string> text;
+    in property <bool> align-right;
+    height: 20px;
+    Text {
+        text: root.text;
+        width: parent.width;
+        height: parent.height;
+        font-size: 13px;
+        color: Theme.text-secondary;
+        overflow: elide;
+        horizontal-alignment: root.align-right ? right : left;
+        vertical-alignment: center;
+    }
+    Tooltip { text: @markdown("\{root.tooltip}"); }
+}
+
+export component InfoGenre inherits InfoLine {
+    in property <string> genre;
+    width: 200px;
+    height: 22px;
+    align-right: true;
+    text: "Genre: " + root.genre;
+}
+
+// Shared by movies and individual episodes. An episode's own title takes
+// precedence, with its show, season, episode number and year underneath.
+component InfoPage inherits Card {
+    in property <int> layer;
+    private property <DetailsState> state: DetailsData.state;
+    private property <TechnicalInfo> technical: DetailsData.technical;
+
+    // Choosing a genre overrides the ComboBox binding. Restore it when Rust
+    // supplies the current record. The watched button reads its state directly.
+    changed state => {
+        shelf-box.current-index = root.state.shelf-index;
+    }
+
+    private property <length> content-width: root.width - 260px;
+    // Keep a single column of full-width actions even at the minimum height.
+    private property <bool> compact: self.height < 450px;
+    private property <length> action-height: root.compact ? 30px : 32px;
+    private property <length> step: root.action-height + (root.compact ? 4px : 6px);
+    private property <length> rail-top: min(228px, root.height - (root.compact ? 276px : 306px));
+    private property <length> rating-y: root.state.show-line == "" ? 52px : 74px;
+    private property <length> body-y: root.rating-y + 40px;
+    private property <length> body-height: root.height - root.body-y - 16px;
+    private property <bool> missing: root.state.file-missing;
+
+    Rectangle {
+        x: 232px;
+        y: 16px;
+        width: 1px;
+        height: root.height - 32px;
+        background: Theme.border-subtle;
+    }
+    PosterArt {
+        height: min(180px, root.rail-top - 28px);
+        width: self.height * 2 / 3;
+        x: 118px - self.width / 2;
+        y: 16px;
+        poster: root.state.poster;
+        has-poster: root.state.has-poster;
+        title: root.state.show-line != "" ? root.state.show-line : root.state.headline;
+    }
+    headline := InfoTitle {
+        x: 244px;
+        y: 14px;
+        width: root.content-width - file-size.width - 16px;
+        title: root.state.headline;
+        tooltip: root.state.tooltip;
+    }
+    file-size := HorizontalLayout {
+        x: root.width - self.width - 16px;
+        y: headline.y;
+        height: headline.height;
+        width: self.preferred-width;
+        spacing: 10px;
+        alignment: end;
+        Text {
+            text: "File Size";
+            color: Theme.text-secondary;
+            font-size: headline.title-size;
+            vertical-alignment: center;
+        }
+        Text {
+            // The file check can fill a size missing from the catalogue.
+            // A watched or genre refresh must not discard that measurement.
+            text: root.technical.file-size != "" ? root.technical.file-size : root.state.file-size;
+            color: Theme.text-primary;
+            font-weight: 700;
+            font-size: headline.title-size;
+            vertical-alignment: center;
+        }
+    }
+    if root.state.show-line != "": InfoLine {
+        x: 244px;
+        y: 46px;
+        width: root.content-width;
+        text: root.state.show-line;
+        tooltip: root.state.show-tooltip;
+    }
+    HorizontalLayout {
+        x: 244px;
+        y: root.rating-y;
+        width: root.content-width - (root.state.genre == "" ? 0px : 208px);
+        height: 22px;
+        spacing: 8px;
+        alignment: start;
+        if root.state.imdb-rating != "": RatingBadge {
+            rating: root.state.imdb-rating;
+        }
+        if root.state.is-episode && root.state.imdb-rating == "": ScoreBadge {
+            text: "No IMDb rating";
+        }
+        if root.state.rotten-tomatoes != "": ScoreBadge {
+            text: "RT " + root.state.rotten-tomatoes;
+        }
+        if root.state.metacritic != "": ScoreBadge {
+            text: "MC " + root.state.metacritic;
+        }
+        if root.state.runtime != "": Text {
+            text: root.state.runtime;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.state.genre != "": InfoGenre {
+        x: root.width - self.width - 16px;
+        y: root.rating-y;
+        genre: root.state.genre;
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top;
+        width: 204px;
+        height: root.action-height;
+        text: "Play in Default Player";
+        primary: true;
+        enabled: !root.state.file-missing;
+        clicked => { ItemActions.play(root.state.record-key); }
+        Tooltip { text: @markdown("Opens the file in your default media player and marks it as watched"); }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + root.step;
+        width: 204px;
+        height: root.action-height;
+        text: root.state.watched ? "Mark as Unwatched" : "Mark as Watched";
+        clicked => { ItemActions.toggle-watched(root.state.record-key); }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 2 * root.step;
+        width: 204px;
+        height: root.action-height;
+        text: root.state.link-label;
+        enabled: root.state.imdb-url != "";
+        clicked => { ItemActions.open-link(root.state.imdb-url); }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 3 * root.step;
+        width: 204px;
+        height: root.action-height;
+        text: "Reveal in Folder";
+        clicked => { DetailsData.reveal(root.state.record-key); }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 4 * root.step;
+        width: 204px;
+        height: root.action-height;
+        text: "Fix Match…";
+        clicked => {
+            RematchData.open(root.state.record-key, root.state.raw-filename, RematchData.hint(root.state.is-episode));
+        }
+    }
+    Text {
+        x: 16px;
+        y: root.rail-top + 5 * root.step + 2px;
+        text: root.state.shelf-label != "" ? root.state.shelf-label : "Genre section";
+        color: Theme.text-secondary;
+        font-size: 12px;
+    }
+    shelf-box := ComboBox {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + 5 * root.step + 20px;
+        width: 204px;
+        height: root.action-height;
+        model: root.state.shelf-options;
+        current-index: root.state.shelf-index;
+        selected => { DetailsData.shelf-chosen(root.state.record-key, self.current-index); }
+    }
+
+    // Reserve the file rows first, including both columns at minimum size.
+    // The same reader stays mounted when the background file check finishes.
+    private property <bool> have-technical: !root.missing
+        && (root.technical.rows.length > 0 || root.technical.note != "");
+    private property <int> field-lines: ceil(root.technical.rows.length / 2);
+    private property <length> details-height: root.compact
+        ? 44px + root.field-lines * 20px : 50px + root.field-lines * 26px;
+    private property <bool> manual-in-card: root.state.manual-match
+        && root.have-technical && (!root.state.is-episode || root.technical.note == "");
+    private property <bool> manual-line: root.state.manual-match && !root.manual-in-card;
+    movie-line := Text {
+        visible: false;
+        accessible-role: none;
+        text: "Ag";
+        font-size: 13px;
+    }
+    private property <length> reader-space: root.body-height
+        - (root.manual-line ? 26px : 0px) - (root.missing ? 28px : 0px)
+        - (root.have-technical ? root.details-height + 8px : 0px);
+
+    VerticalLayout {
+        x: 244px;
+        y: root.body-y;
+        width: root.content-width;
+        height: root.body-height;
+        spacing: 8px;
+        if root.manual-line: Text {
+            height: 18px;
+            text: "Matched manually";
+            color: Theme.text-accent;
+            font-size: 12px;
+        }
+        if root.missing: Text {
+            height: 20px;
+            text: "This file is not at its catalogued location. Rescan the library to update it.";
+            color: Theme.text-danger;
+            font-size: 12px;
+        }
+        if !root.state.is-episode || root.state.plot != "" || !root.have-technical: ReadingPane {
+            layer: root.layer;
+            inset-y: root.compact && root.have-technical ? 6px : 14px;
+            // Different short movie summaries share one space, including
+            // titles with no synopsis. Longer text can still use the pager.
+            height: !root.have-technical ? root.reader-space
+                : min(root.reader-space, max(self.full-height,
+                    root.state.is-episode ? 0px : 3 * movie-line.preferred-height + 2 * self.inset-y));
+            text: root.state.plot == "" ? "No plot available." : root.state.plot;
+        }
+        if root.have-technical: TechnicalCard {
+            vertical-stretch: 1;
+            info: root.technical;
+            manual-match: root.manual-in-card;
+            movie: !root.state.is-episode;
+        }
+    }
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.height - 48px;
+        width: 204px;
+        height: 32px;
+        text: "Close";
+        clicked => { DetailsData.state.visible = false; }
+    }
+}
+
+// A title's details as a page over the window, the one place they show: a movie's cover
+// double-clicked on the shelf, Info in the list, or an episode's Episode Info in the series panel
+// (over the panel, which Close goes back to). Fix Match opens over it.
+export component DetailsPage inherits ModalScrim {
+    restore-control: false;
+    dismiss => { DetailsData.state.visible = false; }
+    layer: 2;
+
+    InfoPage {
+        layer: 2;
+        width: min(root.width - 40px, 1000px);
+        height: min(root.height - 40px, 600px);
+    }
+}
