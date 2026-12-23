@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Fix a Match · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" aria-current="page" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="fix-match"><div class="kicker">08 &nbsp; / &nbsp; Manage Your Library</div><h1 class="topic-title">Fix a Match</h1>
+<p>Click <b>Close</b> to leave Fix Match without changing the saved match. You can close the window while a search is running. Late results from that search are discarded.</p>
+<p>For several files under <b>Unmatched</b>, you can <a href="find-unmatched.html">review suggestions together</a>. Use <b>Fix Match</b> to correct a wrong title or look up a single video. Open it with <b>Fix</b> in the list or on a show's page, <b>Fix Match…</b> on an info page, or <b>Fix Match…</b> in the right-click menu. It names the file it is for.</p><div class="row"><div class="copy"><h3>Searching</h3><ol>
+  <li>Type the title (for an episode, the show's title) and, if you like, the year.</li>
+  <li>Click <b>Search</b>. For an episode, KinoChest searches TVDb, then TMDB, then OMDb; for a movie, TMDB, then OMDb. It moves on to the next service when one finds nothing, and it searches only the services you have keys for.</li>
+  <li>Click <b>Select</b> beside the right title.</li>
+</ol><p>When you choose a show, KinoChest uses any episode correction you’ve saved. Otherwise, it reads the season and episode from the filename or folder.</p></div><figure id="pic-fix-match"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="602" height="502" src="pic-fix-match.png" alt="Fix Match for the file The.Thing.1982.1080p.BluRay.x264.mkv. The Thing is typed in the title box, beside the Year box and Search; under them, the box for an address or ID, and Apply ID. Then: Found 2 match(es). Select one to apply it. The two matches, The Thing (1982) and The Thing (2011), both TMDB movies, each have a Select button. Close is at the bottom."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>09</b> Check the release year when two films share a title.</figcaption></figure></div><h3>Pasting an address or ID</h3><p>If you know the title's page on one of the sites, paste its address or ID into the box under the search and click <b>Apply ID</b>:</p><table>
+  <thead><tr><th>Site</th><th>Examples</th></tr>
+  </thead><tr><td>TMDB</td><td>A movie, series or episode page, such as <code>https://www.themoviedb.org/movie/603-the-matrix</code>; or an ID: <code>tmdb:movie/603</code>, <code>tmdb:tv/1396</code></td></tr>
+  <tr><td>TVDb</td><td>A show's page address, such as <code>https://thetvdb.com/series/breaking-bad</code>; or an ID: <code>tvdb:81189</code></td></tr>
+  <tr><td>IMDb</td><td>A movie's, a series', or one episode's ID or address: <code>tt0133093</code>, <code>https://www.imdb.com/title/tt0133093/</code></td></tr>
+</table><h3 id="match-scope">Correct one episode or the whole show</h3>
+<p>For one episode, open the show, choose <b>Fix</b> on the episode’s row and check the filename. Paste the exact episode page or ID and choose <b>Apply ID</b>. This is useful when the number in the filename is wrong.</p>
+<p>For a whole show, use the series cover’s right-click menu. In <b>Fix Series Match…</b>, a TMDB episode link identifies the show. Each file keeps its own episode number. For IMDb, use the series ID.</p>
+<p><b>Apply ID</b> needs a TMDB token for a TMDB address, a TVDb key for TVDb, or either a TMDB token or an OMDb key for IMDb. Enter these under <a href="settings.html#credentials">Settings → Keys</a>.</p>
+<p>If you paste an incomplete ID, Fix Match stays open. Check the message below the field, correct the ID and click <b>Apply ID</b> again. You can also select one of the existing results. If KinoChest reports that the file or episode list changed, close Fix Match and check the current selection first.</p><p>Changing the title, year or available services clears previous search results. Choose <b>Search</b> again to see matches for the new search.</p><p>If the filename gives the wrong number, paste the episode’s IMDb ID or TMDB page. For example, you can correct S01E02 to S01E03 without renaming the file. This also works for a file called Pilot.mkv. If the first match corrects an episode number, KinoChest keeps your chosen genre when the file and show still match. A genre you already chose for the destination show takes priority. You can change the match again by choosing another episode. Rescanning preserves your correction, watched mark and genre. With an OMDb key, KinoChest uses the IMDb episode ID you enter to look up its rating, even when TMDB lists the episode in another order.</p>
+<figure id="pic-movie-id"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-movie-id.png" alt="Fix Match shows the IMDb ID for Sleep Dealer in the lower field, beside Apply ID."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>IMDb</b> Paste the title’s ID into the lower box. Check the filename at the top before choosing Apply ID.</figcaption></figure>
+<p>Two services may list the same episode under different numbers. With an OMDb key, KinoChest can use the exact IMDb episode page supplied by TVDb or TMDB to check the score. If it cannot verify the episode, the score may stay blank. The show keeps its own rating.</p>
+<h3>Returning to the show</h3><p>Click <b>Fix</b> beside the episode or choose <b>Fix Match</b> from its right-click menu. When the correction moves an episode to another season, KinoChest shows the corrected row if you’re still in the original season. If you open <b>Fix Match</b> from Episode Info, closing the info page takes you back to the show. If you correct S01E02 to S02E01, the show opens at the corrected episode in Season 2. If only the series details change, you stay in the season you were viewing as long as it still exists. A highlighted cover follows the corrected title. If the files split into different shows, KinoChest clears the group selection. You can still view the individual episode.</p><h3>A whole show</h3><p>Right-click the show’s cover or row. Choose <b>Fix Match…</b> for a show or <b>Fix Series Match…</b> when the result names an episode. Search for the show or paste its address or ID. This applies to the whole series, including other seasons. KinoChest keeps the episode numbers you’ve corrected. To change just one episode, open the show and choose <b>Fix</b> beside that episode.</p>
+
+<figure id="pic-fix-series"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-fix-series.png" alt="Fix Match identifies East Gate and lists 12 episodes."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Series</b> The show name and episode count tell you the correction will affect the entire series.</figcaption></figure>
+<h3>Check the file before applying a match</h3>
+<div class="row"><div class="copy"><p>Look at <b>File</b> at the top of Fix Match. After a rename, the title in Info may stay the same even though the filename has changed. If you see the correct name and the title is already right, choose <b>Close</b>.</p>
+<p>When you apply a match, KinoChest checks the file before the lookup and again before saving. If a file has changed or cannot be verified, rescan and open Fix Match again. For a show, check how many episodes were updated before retrying. If the library drive changes during the final check, KinoChest skips the entire update. Reconnect the original drive and open Fix Match again.</p>
+<p>If you close KinoChest while a match is being applied, the window stays open when a file needs attention. Any successful changes are saved.</p></div><figure id="pic-rename-dialog"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1080" height="550" src="pic-rename-dialog.png" alt="Fix Match displaying the new filename after the scan."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>File</b> The filename now includes “Complete Edition”.</figcaption></figure></div>
+</section>
+<div class="pager"><a rel="prev" href="menus.html">← Right-Click Menus</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="deleting.html">Delete Videos →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

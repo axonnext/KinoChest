@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Libraries and Backups · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" aria-current="page" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="libraries"><div class="kicker">13 &nbsp; / &nbsp; Manage Your Library</div><h1 class="topic-title">Libraries and Backups</h1>
+<ul>
+  <li>Add as many libraries as you like with <b>+ Add</b>: a folder of movies, one of TV shows, one on a NAS, and so on.</li>
+  <li>The list expands as you add folders. When there are more folders than the window can show, scroll inside <b>Libraries</b>. Hover over a folder name to see its path.</li>
+  <li>Click a library in the sidebar to open it; it is scanned as it opens. The library open is highlighted, and KinoChest opens it again the next time it starts.</li>
+  <li>Two separately added paths to the same folder have their own watched marks. To see the same marks again, open the library by its original path.</li>
+  <li><b>×</b> beside a library removes it from the sidebar. No files are touched, and its catalogue is kept, so adding the same folder again brings back its matches and watched marks.</li>
+  <li>KinoChest knows a library by its folder's path. A network share mapped to another drive letter opens as a new library.</li>
+</ul><div class="row"><div class="copy"><h3 id="transfer">Back up a catalogue</h3><p>Open the library you want to back up. Choose <b>Library → Export Catalogue…</b> and save the file somewhere you can find it again. The export includes local paths and watched marks. Keep it private.</p></div><figure id="pic-transfer"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1210" height="795" src="pic-transfer.png" alt="Back up a catalogue in KinoChest"></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>11</b> Export Catalogue and Import Catalogue are in the Library menu.</figcaption></figure></div><h3 id="catalogue-exchange">Exporting and importing a catalogue</h3><p>An export saves one library’s matches, watched marks and other details, including any extras hidden from view. KinoChest runs one import or export at a time and keeps the window open until it finishes. For a backup of every library, see <a href="files.html">KinoChest’s files</a>.</p><ol>
+  <li>Open the library in the sidebar and let the scan finish. To export, KinoChest needs to identify the library folder and read the modification time of at least one video.</li>
+  <li>Choose <b>Library → Export Catalogue…</b>. The suggested location is <code>data/media_catalog.axn2</code>. Choose a new name ending in <code>.axn2</code>. KinoChest reserves the settings and key filenames in the application and data folders.</li>
+  <li>To bring those details back, open the same folder on the same drive. Choose <b>Rescan</b> and let it finish, then choose <b>Library → Import Catalogue…</b> and select the <code>.axn2</code> file you exported.</li>
+</ol>
+<p>KinoChest checks the export before saving the finished file. During import, KinoChest checks each matching video and checks it again before restoring its details. It adjusts the number of simultaneous reads to suit the drive. Entries skipped without opening a video do not affect that decision. If the open catalogue changes while the import runs, KinoChest leaves your newer edits in place. Wait for those edits to finish saving and try the import again.</p>
+<figure id="pic-export-command"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-export-command.png" alt="Export Catalogue is highlighted on the Library menu. Home Cinema is selected in the sidebar."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Backup</b> Check the active library before you choose Export Catalogue. Here the backup will cover Home Cinema.</figcaption></figure>
+<p>KinoChest verifies the library folder and drive before and after checking your videos. It skips an entry if the saved path identifies a different video in your current library or the backup. KinoChest recognises the same path written with an initial <code>./</code> or repeated separators. A saved IMDb episode address can also restore a missing episode ID if the show and episode have distinct, verifiable pages. The path, file size and modification time must agree across the export, catalogue and file on disk. If the drive starts supplying file numbers after the export, KinoChest verifies the current number and keeps it when restoring your saved details. A number already recorded in the export must still match. On Windows, differences in capitalisation are accepted only if both paths point to the same file.</p><p>An import restores the original date added when the export supplies one. Otherwise, the video keeps its current date in <b>Recently Added</b>.</p><p>KinoChest checks fractions of a second when available. It skips missing or changed files and those without a usable modification time, then reports how many matched and how many it skipped. Your videos stay untouched. If a video leaves the folder during import, KinoChest finishes the import before rescanning. If the export document itself changes during import, KinoChest stops without applying it.</p><p>Keep exports private. They include folder names and viewing history. They contain no video files, poster images or service keys.</p>
+<h3 id="full-backup">Back up every library</h3>
+<ol>
+<li>Let scans and saves finish. Resolve any <a href="troubleshooting.html#unsaved">unsaved changes</a> and close KinoChest.</li>
+<li>Open <code>%ProgramFiles%\KinoChest</code> in File Explorer. Copy the entire <code>data/catalogue</code> folder to a private backup location. Keep the filenames intact so KinoChest can identify each library.</li>
+<li>Copy <code>settings.axn2</code> to preserve your library list and preferences. Save <code>data/keys.axn2</code> separately if you need your service keys. Anyone who can read that file can see the keys.</li>
+<li>Keep a separate backup of the actual video folders. Catalogue files contain information about your videos and watched marks. They cannot replace a lost video.</li>
+</ol>
+<h3 id="restore-library">Restore a backup</h3>
+<p>For a single exported library, open the original folder, rescan it and follow <a href="#catalogue-exchange">Import Catalogue…</a>. For a copy of the whole catalogue folder, close KinoChest first. Make a separate copy of the current folder before restoring your saved files to their original locations. Reconnect the corresponding drives and reopen the library using the same path.</p>
+<p>To restore just the service keys, use <a href="settings.html#change-keys">Import Keys…</a>. If a drive letter now points to a different collection, cancel the drive check and reconnect the original drive.</p>
+</section>
+<div class="pager"><a rel="prev" href="walkthrough.html">← Walkthrough</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="settings.html">Settings →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

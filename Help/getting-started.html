@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Getting Started · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" aria-current="page" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="getting-started"><div class="kicker">01 &nbsp; / &nbsp; Getting Started</div><h1 class="topic-title">Getting Started</h1>
+<h3 id="update">Install KinoChest</h3>
+<p>Sign in to the Windows account you’ll use for KinoChest, run Setup and approve the administrator prompt. Setup installs KinoChest in <code>%ProgramFiles%\KinoChest</code>. On the last page, select <b>Open KinoChest</b> if you want it to start when you click <b>Finish</b>. The checkbox starts unchecked. You can also open KinoChest from the desktop or Start menu.</p>
+<p>Your preferences are in <code>settings.axn2</code> beside <code>kinochest.exe</code>. The <a href="files.html">data folder</a> holds your catalogue, API keys, catalogue exports and posters. Your videos stay in the folders you choose.</p>
+<p>For the licence, see <a href="licence.html">GNU GPLv3</a>. The <a href="about.html">About KinoChest</a> page explains how Slint and AXON Next fit into the program.</p>
+<h4 id="first-launch">Starting with an empty library or a standalone copy</h4>
+<p>For an empty library, run Setup from a folder that does not contain <code>kinochest.exe</code>. If you run Setup beside a standalone copy of KinoChest, the first launch can copy its settings, service keys, catalogues, export and posters. The source stays in place.</p>
+<p>If <b>Library Folder Unavailable</b> appears, choose <b>Yes</b> to locate the folder containing the program and its library. Choose <b>Cancel</b> to close KinoChest and reconnect the drive before trying again. Choose <b>No</b> only if you want to start a new library.</p>
+<h4 id="maintenance">Maintaining your installation</h4>
+<p>Close KinoChest before running Setup. If a file is in use, close KinoChest in any other Windows session and select <b>Check again</b>.</p>
+<p>To keep a separate backup of a library’s matches and watched marks, see <a href="libraries.html#catalogue-exchange">Exporting and importing a catalogue</a>.</p>
+<p>If Setup reports incomplete recovery, keep the whole <code>.KinoChest-transaction</code> folder. Check <code>old</code> for earlier copies and <code>new</code> for files that could not be returned to their usual location. Compare them with the installed files before deciding which copies to keep.</p>
+<h4>Check or repair program files</h4>
+<p>Run the same installer and choose an action on <b>Maintain KinoChest</b>.</p>
+<ul>
+<li><b>Repair program and Help</b> replaces missing or changed program files and restores the shortcuts. It can recreate an empty data folder or settings file. To recover your saved preferences and catalogues, use a <a href="libraries.html#full-backup">backup</a>.</li>
+<li><b>Check installed files</b> checks the installation record and every program file, including Help and the uninstaller. It leaves your personal files alone. Use the same Setup package you used to install KinoChest.</li>
+<li><b>Restore shortcuts only</b> recreates the desktop and Start menu entries after checking the program.</li>
+</ul><p>Use <b>Copy details</b> to keep a record of the checks. Right-click in a document and choose <b>Paste</b>.</p>
+<h4 id="uninstall">Uninstall KinoChest</h4>
+<p>Setup installs an uninstaller with KinoChest. Close KinoChest, then choose <b>Uninstall KinoChest</b> in the KinoChest folder on the Start menu. You can also open <b>Installed apps</b> in Windows Settings and uninstall KinoChest there. It removes:</p>
+<ul>
+<li>The application and its folders.</li>
+<li>Your settings and API keys.</li>
+<li>Your library catalogues and watched history.</li>
+<li>Cached posters and other application data, with the exports and recovery copies in the data folder.</li>
+<li>The desktop and Start menu shortcuts.</li>
+<li>The registry entries and installation records.</li>
+</ul>
+<p>Your movie and television files remain untouched. Everything else is deleted for good. To keep your catalogues, settings or keys, <a href="libraries.html#full-backup">back them up</a> in another folder first.</p>
+<p>If a file is in use, the uninstaller names it, puts everything back and stops. Close the program that uses the file and run the uninstaller again.</p>
+<div class="row"><div class="copy"><h3 id="welcome">Open KinoChest for the first time</h3><p>KinoChest keeps a catalogue of videos on your computer, external drives and network shares. Your files stay where they are. <b>Play</b> opens your usual Windows media player and marks the video as watched.</p></div><figure id="pic-welcome"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1080" height="650" src="pic-welcome.png" alt="KinoChest welcome screen with the Add button in the sidebar"></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>01</b> Choose + Add in the sidebar to select a folder.</figcaption></figure></div>
+<div class="row"><div class="copy"><h3 id="starting">Starting KinoChest</h3><p>Open KinoChest from the Start menu or desktop shortcut. For a new library, choose <b>Library → Add Library…</b> to scan your videos. If you have service keys, enter them in <b>Settings</b> before scanning to look up titles automatically. KinoChest opens the last library you used when you start it again.</p></div><figure id="pic-first-add"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1190" height="828" src="view-first-add.png" alt="The Library menu on first launch with Add Library highlighted."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>02</b> Open <b>Library</b> and choose <b>Add Library…</b>. The other library commands become available once you have a folder to work with.</figcaption></figure></div>
+<h3 id="keys">Keys for the online services</h3><p>KinoChest can look up titles using TMDB, TVDb and OMDb. Each one asks programs for a <em>key</em>, a code you get from the service once and paste into KinoChest's <b>Settings</b>.</p><table>
+  <thead><tr><th>Service</th><th>What KinoChest uses it for</th><th>How to get a key</th></tr>
+  </thead><tr>
+    <td><b>TMDB</b><br>(The Movie Database)</td>
+    <td>Identifies movies and TV shows, with their titles, plots, and posters, and knows which movies make up a series. It has no daily limit.</td>
+    <td>Make a free account at <a href="https://www.themoviedb.org">themoviedb.org</a>. In your account's <b>Settings</b>, under <b>API</b>, request an API key; TMDB asks for an application name and a web address, and <code>https://localhost</code> will do for the address. Then copy the <b>API Read Access Token</b>, the long one, not the API Key.</td>
+  </tr>
+  <tr>
+    <td><b>OMDb</b><br>(The Open Movie Database)</td>
+    <td>Adds IMDb links and genres, along with scores from Rotten Tomatoes and Metacritic. It can also identify titles the other services missed. A free key has a daily limit.</td>
+    <td>Ask for a free key at <a href="https://www.omdbapi.com/apikey.aspx">omdbapi.com</a>. OMDb sends it to you by email.</td>
+  </tr>
+  <tr>
+    <td><b>TVDb</b></td>
+    <td>Identifies TV shows and their episodes, numbered as release files number them.</td>
+    <td>TVDb gives keys to projects rather than to each user: register on <a href="https://www.thetvdb.com/dashboard/account/apikey">TVDb's API key page</a>. A subscriber-supported key also needs your TVDb subscriber PIN, entered beside it.</td>
+  </tr>
+</table><p>Use TMDB or OMDb for automatic movie lookups during scans. You can use both services. Add TVDb if you have TV shows.</p><p>The IMDb ratings themselves come from IMDb, which publishes every title's rating each day for personal use. They need no key: see <a href="scanning.html#lookups">Lookups and limits</a>.</p>
+<div class="row"><div class="copy"><p>Click <b>Settings</b> on the menu bar. The window opens on the <b>Keys</b> tab. Copy the API key from the service, click its field and press <b>Ctrl+V</b>. You can also right-click the field and choose <b>Paste</b>. Click <b>Save</b> when you’ve entered your keys. Saving a new or changed key scans the open library at once, so its videos are looked up straight away.</p><p>Without keys, KinoChest initially lists new videos by filename under <b>Unmatched</b>. You can still <a href="find-unmatched.html">look up movies and TV episodes using public IMDb data</a> after the scan.</p></div><figure id="pic-first-keys"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1190" height="828" src="view-first-keys.png" alt="The Keys tab of Settings with empty OMDb, TVDb, PIN and TMDB fields and the Save button."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>03</b> The TVDb PIN goes beside the TVDb key. The long TMDB read access token goes in the last box.</figcaption></figure></div>
+<p>For online lookups, KinoChest sends the selected service details such as a title inferred from a filename, a release year, episode numbers or a title ID. Each service receives its own credentials. Your video files stay on your drives. When you download IMDb listings, KinoChest compares titles on your computer.</p>
+<aside class="warning">
+<p>Your keys and PIN are visible in Settings and kept in <code>data/keys.axn2</code> in plain text. Keep that file private, as you would a password. KinoChest never shows your keys in its messages.</p>
+</aside><h3 id="first-library">Adding your first library</h3><p>A <em>library</em> is a folder of videos. KinoChest catalogues every video in it and in all the folders inside it, however deep. The folder can be on this computer, on an external drive, on a mapped network drive, or on a network share such as <code>\\NAS\Videos</code>.</p><div class="row"><div class="copy"><ol>
+  <li>Click <b>+ Add</b> in the sidebar, or choose <b>Library → Add Library…</b>.</li>
+  <li>Choose the folder.</li>
+  <li>The <b>Scan</b> popup looks through the folder and shows what it found: how many video files, in how many folders, and their total size; how many look like movies and how many like TV episodes, and of how many shows; the samples and trailers it will pass over; which services the videos will be looked up on; and any files or folders it could not read. Nothing has been added yet.</li>
+  <li>Click <b>Scan</b> to add the library and catalogue it, or <b>Cancel</b> to leave everything as it was.</li>
+  <li>While the scan runs, the popup shows how many files have been checked, how many were looked up online, and how long it has taken. <b>Hide</b> puts the popup away and lets the scan carry on, and <b>Cancel Scan</b> stops it.</li>
+  <li>When the scan ends, the popup sums up what the library holds and anything you should know, such as a key a service refused. Click <b>Close</b>.</li>
+</ol></div><figure id="pic-scan"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="562" height="482" src="pic-scan.png" alt="The Scan popup for D:\Videos, ready to scan: 30 video files in 4 folders, 139.40 GB in all; 19 movies, and 11 TV episodes of 3 shows, by their file names; 2 samples and trailers passed over; movies looked up on TMDB and OMDb, and TV shows on TMDB, TVDb, and OMDb. Below, the Cancel and Scan buttons."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>04</b> Check the folder before starting the scan.</figcaption></figure></div><p>The first scan of a large library takes a while, as each title is looked up online. Later scans look only at what has changed.</p>
+
+<div class="row"><div class="copy"><h3>Where are my videos?</h3><p>Select your folder under <b>Libraries</b>. If you see <b>Choose Movies or Television</b>, the library is already open. In <b>Browse</b>, choose <b>Movies</b> or <b>Television</b> to see your titles.</p></div><figure id="pic-first-ready"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1190" height="828" src="view-first-ready.png" alt="Home Cinema highlighted under Libraries with the Movies and Television sections above it."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>05</b> Home Cinema is open. Browse shows the movie and TV show counts. Library Statistics shows how much space the files use.</figcaption></figure></div>
+
+<h3 id="preview-options">Change a scan preview</h3>
+<p>You can open <b>Settings</b> while the preview is on screen. If a service is missing, enter its credentials on the <b>Keys</b> tab and choose <b>Save</b>. The preview updates the list of services. If the video count includes unwanted clips, change <b>Ignore samples, trailers, and other extras</b> on the <b>Scanning</b> tab. KinoChest checks the folder again before showing the revised count.</p>
+<div class="row"><div class="copy"><h3>Return to this guide</h3><p>Choose <b>Help → KinoChest Help</b> to open <a href="../KCW_Help.html">Help Home</a>. Choose <a href="about.html">About KinoChest</a> if you need to check which version you have installed.</p></div><figure id="pic-first-help"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1190" height="828" src="view-first-help.png" alt="The Help menu showing KinoChest Help and About KinoChest."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>06</b> Choose the first entry to open the guide in your browser.</figcaption></figure></div>
+</section>
+<div class="pager"><a rel="prev" href="../KCW_Help.html">← Help Home</a><a rel="next" href="window.html">The Main Window →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

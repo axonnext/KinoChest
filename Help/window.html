@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>The Main Window · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" aria-current="page" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="window"><div class="kicker">02 &nbsp; / &nbsp; Getting Started</div><h1 class="topic-title">The Main Window</h1>
+<figure id="pic-main"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1080" height="680" src="pic-main.png" alt="Library, Settings and Help appear on the menu bar. The sidebar extends to the bottom of the window. Beneath the shelf, Library appears above Statistics. Movies Size sits above Television Size, with Total Size to their right."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>03</b> Movies grouped by genre in Shelf view.</figcaption></figure><dl>
+  <dt>The menu bar</dt>
+  <dd><b>Library</b> has <b>Add Library…</b>, <b>Rescan</b>, <a href="scanning.html#matches-and-ratings"><b>Find Matches and Ratings…</b></a>, <a href="find-unmatched.html"><b>Find Unmatched…</b></a>, <a href="browsing.html#fix-unsorted"><b>Fix Unsorted…</b></a>, <a href="troubleshooting.html#ratings"><b>Find Missing Episode Ratings…</b></a>, <a href="libraries.html#catalogue-exchange"><b>Export Catalogue…</b> and <b>Import Catalogue…</b></a>. <a href="settings.html"><b>Settings</b></a> opens the Settings window directly on the <b>Keys</b> tab. <b>Scanning</b> and <b>View</b> are separate tabs in the same window. <b>Help</b> has <a href="../KCW_Help.html">KinoChest Help</a> and <b>About KinoChest</b>.</dd>
+
+  <dt>The sidebar</dt>
+  <dd>Under <b>Browse</b>, open <b>Movies</b> or <b>Television</b> to browse by genre. <b>Unwatched</b>, <b>Watched</b> and <a href="browsing.html#recently-added"><b>Recently Added</b></a> each open to separate Movies and Television lists. Choose <b>Continue Watching</b> to resume a show or <b>Unmatched</b> to see files without a match. <a href="browsing.html#sidebar"><b>Missing Ratings</b></a> counts individual episode files without a score. Choose <b>+ Add</b> under <b>Libraries</b> to add a folder. The folder list expands as you add libraries. When the sidebar fills up, you can scroll the folders separately from Browse.</dd>
+  <dt>Library Statistics</dt>
+  <dd>Below Shelf or List, <b>Movies Size</b> shows the space used by movie files. <b>Television Size</b> on the second row includes each episode file once. <b>Total Size</b> spans both rows on the right. KinoChest adds the recorded sizes before rounding. All three figures cover the entire open library, even when you filter the view. An empty category shows <b>0 B</b>. A <b>≥</b> sign means some file sizes are missing, so the actual size may be larger. A dash means the size is unavailable.</dd>
+
+  <dt>The toolbar</dt>
+  <dd>The search box, the <b>Shelf</b> and <b>List</b> switch, the sort order, <b>Surprise Me</b> (see <a href="browsing.html#surprise">Surprise Me</a>), and <b>Rescan</b>, which becomes <b>Cancel</b> while a scan runs.</dd>
+
+  <dt>The view</dt>
+  <dd>The heading above it says what is shown (<i>Movies › Action</i>, say) and how many videos that is.</dd>
+
+  <dt>Messages</dt>
+  <dd>What an action did, an error, or how a scan ended appears over the bottom of the view for a few seconds. Click a message to put it away sooner.</dd>
+
+  <dt>Scan progress</dt>
+  <dd>A scan started at startup, by <b>Rescan</b>, by choosing a library, or by KinoChest itself after videos were deleted outside it shows its progress in a thin bar under the toolbar while it runs.</dd>
+</dl>
+
+<figure id="pic-library-commands"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="960" height="720" src="pic-library-commands.png" alt="The Settings window opens on Keys, with Scanning and View on neighbouring tabs."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Settings</b> Click Settings once to open the window. Select Keys, Scanning or View without leaving it.</figcaption></figure>
+</section>
+<div class="pager"><a rel="prev" href="getting-started.html">← Getting Started</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="browsing.html">Browse and Search →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

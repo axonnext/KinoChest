@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Play and Mark Watched · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" aria-current="page" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="watched"><div class="kicker">06 &nbsp; / &nbsp; Find and Play</div><h1 class="topic-title">Play and Mark Watched</h1>
+<p>If you delete a watched video outside KinoChest, it disappears from Watched after KinoChest verifies that the file is missing. If the original video returns before you approve removal, it can regain its watched status. A disconnected drive alone does not count as a deletion.</p>
+<div class="row"><div class="copy"><h3 id="episode-marks">Change an episode’s watched status</h3><p>Open a show and look for the button in the episode row. Click <b>Unwatched</b> to mark the episode as watched. Click <b>Watched</b> to clear the mark. The show’s watched count updates each time.</p><p>Click an episode row to see its <a href="pages.html#technical">technical details</a> without changing your viewing progress.</p></div><figure id="pic-episode-marks"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1210" height="795" src="pic-episode-marks.png" alt="Episode rows with separate Watched and Unwatched buttons."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>08</b> Each episode’s button shows its current status.</figcaption></figure></div><ul>
+  <li><b>Play</b> (in the list, on a show's page, in a right-click menu, or <b>Play in Default Player</b> on an info page) opens the file in the program Windows uses for its kind of file. KinoChest marks the video as watched as soon as the program has it. A file that is missing or fails to open is not marked.</li>
+  <li>On the <a href="pages.html">info page</a> for a movie or episode, use the button below <b>Play in Default Player</b>. Choose <b>Mark as Watched</b> if you’ve already seen the video or <b>Mark as Unwatched</b> to clear its mark.</li>
+  <li>In List view, use the <b>Watched</b> box beside a movie.</li>
+  <li>The right-click menu offers the same actions. For a show, they apply to the episodes counted on its cover, including numbered specials. To mark a trailer separately, open the show’s page. If only clips remain, the command applies to those clips.</li>
+  <li>If you change a watched mark while the player opens, your choice takes priority. If you rename the file, the mark follows the video once KinoChest confirms the move. If you move the video to the Recycle Bin while the player opens, restoring the file will not add a watched mark from that earlier request.</li>
+  <li><b>Mark Season 1 as Watched</b>, on a show's page, marks every full episode on the selected tab, including those outside the visible area. When the show also has trailers or samples, they keep their individual marks. The episode buttons and season count update together. If you are browsing <b>Unwatched</b>, a completed show leaves that view. See <a href="pages.html">A show’s page</a>.</li>
+  <li>Watched titles have the green <b>WATCHED</b> bar on the shelves and are dimmed in the list. Under <b>Browse</b>, choose <b>Watched</b> to see what you’ve watched, <b>Unwatched</b> to see what’s left or <b>Continue Watching</b> to resume a show.</li>
+</ul>
+<figure id="pic-watched-list"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-watched-list.png" alt="The watched films have blue ticks and dimmed rows in List view."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Movies</b> Tick a film’s box to record that you have watched it. Clear the tick to put it back in Unwatched.</figcaption></figure>
+
+<figure id="pic-resume-show"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-resume-show.png" alt="Continue Watching lists six series and their next unwatched episodes."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Next</b> Look for Next under a show’s name. Here, the next episode of East Gate is A Closed Door.</figcaption></figure>
+<p>To have videos open in a different player, change the default app for that kind of file in Windows: <b>Settings → Apps → Default apps</b>.</p>
+</section>
+<div class="pager"><a rel="prev" href="pages.html">← Movies and Episodes</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="menus.html">Right-Click Menus →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

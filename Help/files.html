@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>KinoChest Files · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" aria-current="page" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="files"><div class="kicker">16 &nbsp; / &nbsp; Reference</div><h1 class="topic-title">KinoChest Files</h1>
+<p>Open <code>%ProgramFiles%\KinoChest</code> in File Explorer. The paths below start in this folder. Your settings sit beside <code>kinochest.exe</code>.</p>
+<div class="filemap" role="group" aria-label="KinoChest installation folder">
+<h3>%ProgramFiles%\KinoChest</h3>
+<div><b>Program folder</b><span>kinochest.exe</span><span>Uninstall KinoChest.exe</span><span>settings.axn2</span><span>KCW_Help.html</span></div>
+<div><b>data</b><span>catalogue</span><span>keys.axn2</span><span>media_catalog.axn2</span><span>posters</span></div>
+<div><b>Help</b><span>Topic pages</span><span>Screenshots</span><span>Walkthrough</span><span>Licence</span></div></div>
+<p>Setup gives the Windows desktop account you use for installation access to <code>settings.axn2</code> and the <code>data</code> folder. Administrators and SYSTEM retain access. Files inside that folder and exported copies can have their own permissions. Keep your backups private.</p><table>
+  <thead><tr><th>File</th><th>What it holds</th></tr>
+  </thead>
+  <tr><td><code>KinoChest.owner</code></td><td>Identifies the Windows account that owns the installation. Keep this record in place. One account can manage several libraries.</td></tr>
+  <tr><td><code>Uninstall KinoChest.exe</code></td><td>The uninstaller. See <a href="getting-started.html#uninstall">Uninstall KinoChest</a>.</td></tr>
+  <tr><td><code>KCW_Help.html</code> and <code>Help\</code></td><td><a href="../KCW_Help.html">Help Home</a> opens the guide. Keep the Help folder beside it when copying the guide. It contains the topics, screenshots and walkthrough.</td></tr>
+  <tr><td><code>KinoChest-GPLv3.txt</code></td><td>The GNU General Public License, version 3. You can also <a href="licence.html">read the licence in Help</a>.</td></tr>
+  <tr><td><code>THIRD-PARTY-NOTICES.txt</code></td><td>Copyright notices and licences for the software distributed with KinoChest.</td></tr>
+  <tr><td><code>settings.axn2</code></td><td>Your libraries and settings, and the Shelf or List choice.</td></tr>
+  <tr><td><code>data/keys.axn2</code></td><td>Your keys, in plain text. Keep it private.</td></tr>
+  <tr><td><code>data/catalogue</code></td><td>Each library has a readable AXON Next file. Its name combines a shortened folder name and a code derived from the full path, for example <code>videos-0123456789abcdef.axn2</code>. Each video has its own entry with its details and watched status. KinoChest reads a library’s file when you open the library and replaces it when the library is saved.</td></tr>
+  <tr><td><code>data/media_catalog.axn2</code></td><td>The default export of the open library. Choose another name or folder with <a href="libraries.html#catalogue-exchange">Export Catalogue…</a>.</td></tr>
+  <tr><td><code>data/posters</code></td><td>Movie covers go in <code>movies</code> and TV covers in <code>tvshows</code>. KinoChest can download missing covers again.</td></tr>
+  <tr><td><code>data/kinochest.lock</code></td><td>Allows only one KinoChest session at a time to write to your library.</td></tr>
+  <tr><td><code>resources</code></td><td>Read-only region codes and their licence.</td></tr>
+</table><ul>
+  <li><b>To restore your keys</b>, click <b>Settings</b>, choose <b>Import Keys…</b> on the <b>Keys</b> tab and select your saved <code>keys.axn2</code> file.</li>
+  <li><b>To back up one library</b>, see <a href="libraries.html#catalogue-exchange">Exporting and importing a catalogue</a>.</li>
+  <li><b>To back up every library</b>, wait for saves to finish, close KinoChest and copy the <code>data/catalogue</code> folder somewhere safe. Close KinoChest before restoring a backup.</li>
+  <li>A library’s file in <code>data/catalogue</code> is AXON Next text you can read in any editor. Edit it only while KinoChest is closed, as KinoChest replaces the file whenever it saves the library. If a file has a mistake, its library does not open, and the message names the file and the line or the video to correct. KinoChest never writes over a file it cannot read.</li>
+  <li>When editing <code>settings.axn2</code> while KinoChest is running, omit the <code>libraries</code> section to keep the current sidebar. To clear the sidebar and close the open library, use <code>libraries{ open:null }</code> with no entries. Removing a library from the sidebar leaves its catalogue and videos intact.</li>
+  <li>Leave <code>data/kinochest.lock</code> in place.</li>
+  <li>Back up <code>settings.axn2</code> and <code>data/keys.axn2</code> separately to keep your settings and keys. Both are text files. KinoChest checks them for changes every two seconds and keeps a separate copy when recovering damaged settings. If repeated checks confirm that <code>data/keys.axn2</code> is missing, KinoChest clears the saved credentials. Keep copies containing keys private.</li>
+</ul>
+<h3 id="external-edits">When a file changes while Settings is open</h3>
+<p>If you edit the same field in the file and in Settings, KinoChest keeps your on-screen edit for you to review. Choose <b>Save</b> to keep your edit or <b>Cancel</b> to use the value from the file. If a warning says your settings cannot be saved this session, close KinoChest, check access to <code>settings.axn2</code> and <code>data/keys.axn2</code>, then reopen the application and enter your changes again.</p>
+</section>
+<div class="pager"><a rel="prev" href="naming.html">← Name Your Files</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="troubleshooting.html">Troubleshooting →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en-CA"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Delete Videos · KinoChest Help · Windows 1.0.0</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<a href="#main" class="skip">Skip to the guide</a>
+<header><div class="topbar">
+<a href="../KCW_Help.html" class="brand"><img src="icon.png" alt="" width="35" height="35">KinoChest</a>
+<a class="division" href="../KCW_Help.html" title="Return to Help Home">User Guide</a>
+</div></header>
+<div class="frame">
+<nav id="topics" aria-label="Guide topics">
+
+<a class="link" href="../KCW_Help.html"><i aria-hidden="true"></i>Help Home</a>
+<p class="group">Getting Started</p>
+<a class="link" href="getting-started.html"><i aria-hidden="true"></i>Getting Started</a>
+<a class="link" href="window.html"><i aria-hidden="true"></i>The Main Window</a>
+<p class="group">Find and Play</p>
+<a class="link" href="browsing.html"><i aria-hidden="true"></i>Browse and Search</a>
+<a class="link" href="shelf-list.html"><i aria-hidden="true"></i>Shelf and List Views</a>
+<a class="link" href="pages.html"><i aria-hidden="true"></i>Movies and Episodes</a>
+<a class="link" href="watched.html"><i aria-hidden="true"></i>Play and Mark Watched</a>
+<a class="link" href="menus.html"><i aria-hidden="true"></i>Right-Click Menus</a>
+<p class="group">Manage Your Library</p>
+<a class="link" href="fix-match.html"><i aria-hidden="true"></i>Fix a Match</a>
+<a class="link" aria-current="page" href="deleting.html"><i aria-hidden="true"></i>Delete Videos</a>
+<a class="link" href="scanning.html"><i aria-hidden="true"></i>Scan Your Library</a>
+<a class="link" href="find-unmatched.html"><i aria-hidden="true"></i>Find Unmatched</a>
+<a class="link" href="walkthrough.html"><i aria-hidden="true"></i>Walkthrough</a>
+<a class="link" href="libraries.html"><i aria-hidden="true"></i>Libraries and Backups</a>
+<a class="link" href="settings.html"><i aria-hidden="true"></i>Settings</a>
+<p class="group">Reference</p>
+<a class="link" href="naming.html"><i aria-hidden="true"></i>Name Your Files</a>
+<a class="link" href="files.html"><i aria-hidden="true"></i>KinoChest Files</a>
+<a class="link" href="troubleshooting.html"><i aria-hidden="true"></i>Troubleshooting</a>
+<a class="link" href="keyboard.html"><i aria-hidden="true"></i>Mouse and Keyboard</a>
+<a class="link" href="about.html"><i aria-hidden="true"></i>About KinoChest</a>
+<a class="link" href="licence.html"><i aria-hidden="true"></i>GNU GPLv3</a>
+</nav><main id="main" tabindex="-1">
+<section id="deleting"><div class="kicker">09 &nbsp; / &nbsp; Manage Your Library</div><h1 class="topic-title">Delete Videos</h1>
+<div class="row"><div class="copy"><ol>
+  <li>Right-click a cover, a line or an episode and choose <b>Delete</b>. On a show, this covers every episode. When a result names an episode, as in Continue Watching, the show’s command reads <b>Delete Entire Series…</b>. To remove one episode, open the show and right-click that episode’s row.</li>
+  <li>KinoChest asks first: <i>Delete this movie?</i> (or episode, or show), with the title, the file's name and size (or how many episodes there are and their size), and where the files will go, with the folder that goes with them.</li>
+  <li>Click <b>Proceed</b> to delete. Click <b>Abort</b> or click outside the question to keep your files.</li>
+</ol></div><figure id="pic-delete"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="482" height="362" src="pic-delete.png" alt="The question Delete this movie?, for The Thing (1982), with its file, The.Thing.1982.1080p.BluRay.x264.mkv, and its size, 7.80 GB, and the note: The file goes to the Recycle Bin, where it can be restored from, and the video comes out of the catalogue. Abort and Proceed buttons."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>10</b> Read the filename before choosing Proceed.</figcaption></figure></div>
+<figure id="pic-delete-series"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-delete-series.png" alt="The Delete this show dialogue lists all 12 episodes and the total size."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Series</b> Check the episode count and folder name before you proceed. Choose Abort to keep the entire show.</figcaption></figure>
+<p>Before showing the question, KinoChest checks the selected files. It checks again when you choose <b>Proceed</b>. If the files have changed, rescan and review the selection again. A folder can go to the Recycle Bin with the video only if KinoChest can verify its contents and it contains no other protected videos or libraries. KinoChest leaves the folder in place if it finds an unfinished download, a separate recording or a trailer it cannot link to the selected title. This check includes folders such as Extras, numbered download fragments and files used by an unfinished torrent. If you corrected a movie in <b>Fix Match</b>, KinoChest checks the trailer against the saved title and year. A conflicting year in the movie’s folder name can also cause KinoChest to leave the trailer in place. Check the named folders carefully. Subtitles, artwork and other files inside them go with them.</p><p>KinoChest removes a catalogue entry after the Recycle Bin accepts the operation and the original item is confirmed missing. You can switch or remove libraries once the files finish moving to the Recycle Bin. If the operation fails or a share stops responding, reconnect the drive and rescan to check which items remain.</p><p>A file restored from the Recycle Bin comes back into the catalogue at the next scan as a new video: it is looked up again, without its old watched mark or Fix Match choice.</p>
+</section>
+<div class="pager"><a rel="prev" href="fix-match.html">← Fix a Match</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="scanning.html">Scan Your Library →</a></div>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>
