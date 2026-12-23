@@ -1,0 +1,68 @@
+axon{edition:"2026"}
+
+# A KinoChest catalogue export of the library in the folder below (path): every video in
+# it, what each was found to be, and which have been watched. Times are in UTC.
+# Open that library and choose Library → Import Catalogue… to restore them, for the
+# videos whose files are still the same.
+
+kinochest/library{
+  schema:        1
+  path:          "Archive"
+  root_identity: "example"
+
+  movie{
+    file:         "Arc Light.mkv"
+    title:        "Arc Light"
+    year:         "2026"
+    imdb_id:      ""
+    imdb_url:     ""
+    raw_filename: "Arc Light.mkv"
+    file_path:    "Archive/Arc Light.mkv"
+    watched:      true
+    shelf_genre:  "Drama"
+    added:        ^2026-10-02T08:00:00Z
+
+    details{
+      imdb_rating: ""
+      runtime:     "110 min"
+      genre:       "Drama"
+      director:    ""
+      plot:        "The final night of a travelling cinema."
+    }
+
+    fingerprint{
+      size_bytes: 2147483648
+      modified:   ^2026-10-01T08:00:00Z
+    }
+  }
+
+  episode{
+    file:             "Fern/Fern.S01E01.mkv"
+    show_name:        "Fern"
+    year_display:     "2025"
+    series_imdb_id:   ""
+    series_imdb_url:  ""
+    episode_name:     "New Leaves"
+    season_number:    1
+    episode_number:   1
+    episode_imdb_id:  ""
+    episode_imdb_url: ""
+    raw_filename:     "Fern.S01E01.mkv"
+    file_path:        "Archive/Fern/Fern.S01E01.mkv"
+    watched:          false
+    added:            ^2026-10-02T08:00:00Z
+
+    details{
+      imdb_rating: ""
+      runtime:     "46 min"
+      genre:       "Documentary"
+      director:    ""
+      plot:        "Spring arrives in the forest."
+    }
+
+    fingerprint{
+      size_bytes: 1342177280
+      modified:   ^2026-10-01T09:00:00Z
+    }
+  }
+}
