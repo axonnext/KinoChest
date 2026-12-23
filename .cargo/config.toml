@@ -1,0 +1,5 @@
+# Link the C runtime statically. Windows does not include the Visual C++
+# Redistributable, so a dynamically linked build would not start on a clean
+# system. installer/build.ps1 rejects an executable that still imports it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
