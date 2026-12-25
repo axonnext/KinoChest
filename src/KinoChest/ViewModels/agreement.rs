@@ -500,7 +500,7 @@ fn unavailable_show_titles_use_a_known_name_then_the_filename() {
             info.show_line.as_str(),
             format!("{expected} (S01E01, 2019)")
         );
-        let prompt = crate::Core::deletion::plan(&library, "s1e1.mkv", "Recycle Bin").unwrap();
+        let prompt = crate::Core::deletion::plan(&library, "s1e1.mkv").unwrap();
         assert!(prompt.title.starts_with(&format!("{expected} · ")));
         check_tv_search(&library, "Show.S01E02.mkv", 1);
         check_tv_search(&library, "S01E02", 0);

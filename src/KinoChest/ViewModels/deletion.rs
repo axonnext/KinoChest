@@ -12,19 +12,28 @@ use super::{
 use crate::Core::{
     background::Kind::Interactive,
     deletion::{
-        self, DeletePlan, FileOutcome, FolderDecision, FolderOutcome,
-        recycle::{RECYCLE_BIN, move_to_recycle_bin},
+        self, DeletePlan, FileOutcome, FolderDecision, FolderOutcome, OtherFiles,
+        recycle::{RECYCLE_BIN, drive_without_bin, move_to_recycle_bin},
     },
     media_identity,
     models::{self, library_path},
     playback::forget_recycled_video,
 };
 use slint::ComponentHandle;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// How long the question waits for a count of what else is in the folders.
+const COUNT_FOR: Duration = Duration::from_secs(3);
 
 /// A Delete asked about and not yet answered: what it covers, in which library.
 pub(super) struct PendingDelete {
     plan: DeletePlan,
+    /// What the question says about where the files go and what goes with them.
+    note: String,
     key: String,
     folder: PathBuf,
     root_id: String,
@@ -38,7 +47,7 @@ impl PendingDelete {
         st.catalog_generation == self.generation
             && st.catalog_folder.as_ref() == Some(&self.folder)
             && (st.catalog.root_identity.is_empty() || st.catalog.root_identity == self.root_id)
-            && deletion::plan(&st.catalog, &self.key, RECYCLE_BIN).as_ref() == Some(&self.plan)
+            && deletion::plan(&st.catalog, &self.key).as_ref() == Some(&self.plan)
             && self.fingerprints.iter().all(|(key, fp)| {
                 st.catalog
                     .entries
@@ -87,7 +96,7 @@ pub(super) fn ask_delete(ui: &MainWindow, key: &str) {
     if catalogue_busy(ui, &st) || st.saving.close_when_saved {
         return;
     }
-    let Some(plan) = deletion::plan(&st.catalog, key, RECYCLE_BIN) else {
+    let Some(plan) = deletion::plan(&st.catalog, key) else {
         return;
     };
     if plan.keys.is_empty()
@@ -109,6 +118,7 @@ pub(super) fn ask_delete(ui: &MainWindow, key: &str) {
     let request = st.deletion.request;
     let mut selection = PendingDelete {
         plan,
+        note: String::new(),
         key: key.to_owned(),
         folder,
         generation: st.catalog_generation,
@@ -139,11 +149,18 @@ pub(super) fn ask_delete(ui: &MainWindow, key: &str) {
                 }
                 selection.identities.insert(path, id);
             }
+            let mut folders = Vec::new();
             for k in &selection.plan.folders {
                 let path = library_path(folder, k);
                 let id = media_identity::Identity::capture(folder, &path, true)?;
-                selection.identities.insert(path, id);
+                selection.identities.insert(path.clone(), id);
+                folders.push(path);
             }
+            let videos = selection.plan.keys.iter().map(|k| library_path(folder, k));
+            let others = OtherFiles::count(&folders, videos, Instant::now() + COUNT_FOR);
+            selection.note = selection
+                .plan
+                .note(RECYCLE_BIN, drive_without_bin(folder), others);
             Ok(())
         })();
         move |ui: &MainWindow| {
@@ -167,16 +184,12 @@ pub(super) fn ask_delete(ui: &MainWindow, key: &str) {
                 return;
             }
             let plan = &selection.plan;
-            let mut note = plan.note.clone();
-            if plan.folders.len() > 1 {
-                note.push_str(&format!("\n{}", plan.folders.join("\n")));
-            }
             ui.global::<DeletionData>().set_question(DeleteQuestion {
                 visible: true,
                 question: plan.question.as_str().into(),
                 title: plan.title.as_str().into(),
                 detail: plan.detail.as_str().into(),
-                note: note.into(),
+                note: selection.note.as_str().into(),
             });
             st.deletion.pending = Some(selection);
         }
@@ -192,9 +205,9 @@ pub(super) fn close_delete_question(ui: &MainWindow, st: &mut AppState) -> Optio
     st.deletion.pending.take()
 }
 
-/// Proceed: moves what Delete asked about to the Recycle Bin, in one operation (never deleting
-/// anything outright): each folder the question named that still holds no other video, whole,
-/// and the files in no such folder (see [`DeletePlan::bin_targets`], which checks the folders on
+/// Proceed: moves what Delete asked about to the Recycle Bin, one item after another (never
+/// deleting anything outright): each folder the question named that still holds no other video,
+/// whole, and the files in no such folder (see [`DeletePlan::bin_targets`], which checks the folders on
 /// disk first). Then it takes the videos that went out of the catalog, if the same library is
 /// still open, and deletes their posters that no other video shows; one that stayed (the
 /// Recycle Bin would not take it, or it was not there) stays catalogued, and the message says
@@ -273,7 +286,7 @@ fn delete_videos(ui: &MainWindow, pending: PendingDelete) {
         let paths: Vec<PathBuf> = jobs.iter().map(|(_, path)| path.clone()).collect();
         let folder_paths: Vec<PathBuf> = folders.iter().map(|(_, path)| path.clone()).collect();
         let targets = plan.bin_targets(&folder, &folder_paths, &paths, ignore_samples, &libraries);
-        // The folders that go whole, then the files that go on their own, in one operation.
+        // The folders that go whole, then the files that go on their own.
         let mut to_move: Vec<PathBuf> = folder_paths
             .iter()
             .zip(&targets.folders)

@@ -5,7 +5,9 @@ mod tests;
 mod titles;
 
 use crate::Core::{
-    imdb_data, lookup,
+    air_date::AirDate,
+    imdb_data,
+    lookup::{self, of_the_day},
     models::{AxonCatalogRecord, ExtendedDetails, FileFingerprint, OmdbSearchCandidate},
     parser::ParsedMediaFilename,
     replies,
@@ -62,6 +64,8 @@ const MOST_SEASONS: u32 = 100;
 
 struct CachedSeason {
     titles: Vec<(String, u32, String)>,
+    /// The day each episode aired, for those OMDb dates, in the order of the days.
+    aired: Vec<(AirDate, u32)>,
     counts: SeasonLength,
     ids: HashMap<u32, String>,
 }
@@ -121,6 +125,11 @@ pub struct OmdbClient {
     // Keep failed and invalidated attempts separate from successful replies.
     // The end-of-scan score check must never retry either kind of season.
     requested_seasons: HashSet<(String, u32)>,
+    /// Series whose own page contradicts their IMDb ID, and series whose season lists contradict
+    /// each other. Their other episodes would only get the same answer
+    /// (see [`Self::enrich_episode`]).
+    odd_pages: HashSet<String>,
+    odd_season_lists: HashSet<String>,
     endpoint: String,
 }
 
@@ -150,6 +159,8 @@ impl OmdbClient {
             series_cache: HashMap::new(),
             season_lengths: HashMap::new(),
             requested_seasons: HashSet::new(),
+            odd_pages: HashSet::new(),
+            odd_season_lists: HashSet::new(),
             titles_by_id: HashMap::new(),
             franchises: HashMap::new(),
             endpoint,
@@ -284,7 +295,7 @@ impl OmdbClient {
                     .any(|hit| !hit.media_type.trim().eq_ignore_ascii_case("game"));
                 let choices = candidates_from_hits(resp.search);
                 if had_titles && choices.is_empty() {
-                    return Err(OmdbError::Transient(
+                    return Err(OmdbError::InvalidRecord(
                         "no usable titles in search results".into(),
                     ));
                 }
@@ -310,6 +321,13 @@ impl OmdbClient {
         Ok(found)
     }
 
+    /// Whether [`Self::resolve_media_record`] has settled which series a title is, or that
+    /// there is none.
+    pub(crate) fn knows_series(&self, title: &str, year: Option<&str>) -> bool {
+        self.series_cache
+            .contains_key(&(title.to_lowercase(), year.map(str::to_string)))
+    }
+
     /// A title (movie or series) by its IMDb ID, cached for the client's lifetime (hits and
     /// misses).
     fn title_by_imdb_id(
@@ -318,9 +336,7 @@ impl OmdbClient {
         kind: Option<&str>,
     ) -> Result<Option<OmdbTitleResponse>, OmdbError> {
         self.checked_title_by_id(imdb_id, kind)
-            .map_err(|err| match err {
-                IdLookupError::Request(error) | IdLookupError::Conflict(error) => error,
-            })
+            .map_err(IdLookupError::into_error)
     }
 
     fn checked_title_by_id(
@@ -333,7 +349,7 @@ impl OmdbClient {
                 .as_ref()
                 .is_some_and(|title| kind.is_some_and(|kind| !title.has_type(kind)))
             {
-                return Err(IdLookupError::Conflict(OmdbError::Transient(
+                return Err(IdLookupError::Conflict(OmdbError::InvalidRecord(
                     "OMDb returned a different kind of title".into(),
                 )));
             }
@@ -376,12 +392,12 @@ impl OmdbClient {
                     let mut found = response.search;
                     for hit in &mut found {
                         hit.imdb_id = provider_imdb_id(&hit.imdb_id).ok_or_else(|| {
-                            OmdbError::Transient("invalid IMDb ID in search results".into())
+                            OmdbError::InvalidRecord("invalid IMDb ID in search results".into())
                         })?;
                         if !hit.media_type.trim().eq_ignore_ascii_case(kind)
                             || hit.title.trim().is_empty()
                         {
-                            return Err(OmdbError::Transient(
+                            return Err(OmdbError::InvalidRecord(
                                 "inconsistent title in search results".into(),
                             ));
                         }
@@ -503,7 +519,7 @@ impl OmdbClient {
     fn search_details(&mut self, id: &str, kind: &str) -> Result<OmdbTitleResponse, OmdbError> {
         self.title_by_imdb_id(id, Some(kind))?.ok_or_else(|| {
             self.titles_by_id.remove(id);
-            OmdbError::Transient("OMDb search result is missing its details".into())
+            OmdbError::InvalidRecord("OMDb search result is missing its details".into())
         })
     }
 
@@ -528,7 +544,7 @@ impl OmdbClient {
         {
             // Do not pin the conflicting detail in the ID cache for the rest of the scan.
             self.titles_by_id.remove(id);
-            return Err(OmdbError::Transient(
+            return Err(OmdbError::InvalidRecord(
                 "OMDb returned conflicting movie titles or release years".into(),
             ));
         }
@@ -665,6 +681,8 @@ impl OmdbClient {
 
     /// Keeps show metadata separate from the episode's own metadata. Callers combining
     /// two numbering systems can discard an ambiguous episode while keeping verified show data.
+    /// Whatever OMDb contradicts itself about is left out: TVDb or TMDB identified the episode,
+    /// and what fits together is still worth having.
     pub(crate) fn enrich_episode(
         &mut self,
         series_imdb_id: &str,
@@ -674,19 +692,41 @@ impl OmdbClient {
         let mut enrichment = OmdbEnrichment::default();
         let series_id = normalize_imdb_id(series_imdb_id);
         if let Some(id) = &series_id
-            && let Some(series) = self.title_by_imdb_id(id, Some("series"))?
+            && !self.odd_pages.contains(id)
         {
-            enrichment.series_details = details_from(&series);
-            enrichment.series_imdb_rating = enrichment.series_details.imdb_rating.clone();
+            match self.title_by_imdb_id(id, Some("series")) {
+                Ok(Some(series)) => {
+                    enrichment.series_details = details_from(&series);
+                    enrichment.series_imdb_rating = enrichment.series_details.imdb_rating.clone();
+                }
+                Ok(None) => {}
+                Err(OmdbError::InvalidRecord(_)) => {
+                    self.odd_pages.insert(id.clone());
+                }
+                Err(err) => return Err(err),
+            }
         }
         let found = match (episode, series_id.as_deref()) {
+            // Numbers mean nothing in a series that is not the one asked about.
+            (EpisodeRef::Numbered(..), Some(id)) if self.odd_pages.contains(id) => Ok(None),
+            (EpisodeRef::Numbered(None, _), Some(id)) if self.odd_season_lists.contains(id) => {
+                Ok(None)
+            }
             (EpisodeRef::Numbered(season, number), Some(id)) => {
-                self.episode_by_number(id, season, number)?
+                let found = self.episode_by_number(id, season, number);
+                if season.is_none() && matches!(found, Err(OmdbError::InvalidRecord(_))) {
+                    self.odd_season_lists.insert(id.to_owned());
+                }
+                found
             }
             (EpisodeRef::ImdbId(id), parent) if parent.is_some() || series_imdb_id.is_empty() => {
-                self.episode_by_id(id, parent)?
+                self.episode_by_id(id, parent)
             }
-            _ => None,
+            _ => Ok(None),
+        };
+        let found = match found {
+            Err(OmdbError::InvalidRecord(_)) => None,
+            found => found?,
         };
         if let Some(ep) = found {
             enrichment.episode_imdb_id = ep
@@ -713,6 +753,10 @@ impl OmdbClient {
         season: Option<u32>,
         episode: u32,
     ) -> Result<Option<OmdbTitleResponse>, OmdbError> {
+        // A day is no number to ask for. Its episode has been looked for already.
+        if AirDate::from_number(episode).is_some() {
+            return Ok(None);
+        }
         match season {
             Some(season) => self.lookup_episode(series_imdb_id, season, episode),
             None => match self.overall_episode(series_imdb_id, episode)? {
@@ -720,6 +764,59 @@ impl OmdbClient {
                 None => Ok(None),
             },
         }
+    }
+
+    /// Where a series' episode of a day is, as (season, episode), looked for from the season the
+    /// file's folder names. OMDb lists one season at a time, and each list says whether the day
+    /// comes before or after it.
+    pub(crate) fn aired_on(
+        &mut self,
+        series_imdb_id: &str,
+        folder: Option<u32>,
+        day: AirDate,
+        title: Option<&str>,
+    ) -> Result<Option<(u32, u32)>, OmdbError> {
+        let (mut first, mut last) = (1, MOST_SEASONS);
+        let mut season = folder
+            .filter(|season| (first..=last).contains(season))
+            .unwrap_or(1);
+        while first <= last {
+            let Some((_, total)) = self.season_length(series_imdb_id, season)? else {
+                // A folder can name a season that OMDb does not have.
+                if folder == Some(season) && season > 1 && last == MOST_SEASONS {
+                    last = season - 1;
+                    season = 1;
+                    continue;
+                }
+                return Ok(None);
+            };
+            let Some(Some(list)) = self
+                .season_lengths
+                .get(&(series_imdb_id.to_string(), season))
+            else {
+                return Ok(None);
+            };
+            let of_day: Vec<(u32, &str)> = list
+                .aired
+                .iter()
+                .filter(|(aired, _)| *aired == day)
+                .map(|&(_, number)| {
+                    let title = list.titles.iter().find(|(_, at, _)| *at == number);
+                    (number, title.map_or("", |(name, _, _)| name.as_str()))
+                })
+                .collect();
+            if let Some((number, _)) = of_the_day(of_day.iter(), |row| (season, row.1), title) {
+                return Ok(Some((season, *number)));
+            }
+            last = last.min(total.unwrap_or(season).max(season));
+            match (list.aired.first(), list.aired.last()) {
+                (Some((begin, _)), _) if day < *begin => last = season - 1,
+                (_, Some((end, _))) if day > *end => first = season + 1,
+                _ => return Ok(None),
+            }
+            season = first + last.saturating_sub(first) / 2;
+        }
+        Ok(None)
     }
 
     /// Where a series' `number`th episode is, as (season, episode): OMDb numbers episodes only
@@ -768,7 +865,7 @@ impl OmdbClient {
         if conflict {
             self.season_lengths
                 .retain(|(series, _), _| series != series_id);
-            return Err(OmdbError::Transient(
+            return Err(OmdbError::InvalidRecord(
                 "OMDb listed an episode in multiple seasons".into(),
             ));
         }
@@ -796,12 +893,10 @@ impl OmdbClient {
                     .as_deref()
                     .and_then(|s| s.trim().parse::<u32>().ok())
                     != Some(season)
-                    || list
-                        .series_id
-                        .as_deref()
-                        .is_some_and(|id| !id.trim().eq_ignore_ascii_case(series_imdb_id))
+                    || omdb_value(list.series_id.as_deref())
+                        .is_some_and(|id| !id.eq_ignore_ascii_case(series_imdb_id))
                 {
-                    return Err(OmdbError::Transient(
+                    return Err(OmdbError::InvalidRecord(
                         "OMDb returned the wrong season or series".into(),
                     ));
                 }
@@ -810,29 +905,33 @@ impl OmdbClient {
                 let mut seen = std::collections::HashSet::new();
                 let mut positions = std::collections::HashSet::new();
                 let mut titles = Vec::new();
+                let mut aired = Vec::new();
                 for row in list.episodes {
                     let number = row
                         .episode
                         .as_deref()
                         .and_then(|e| e.trim().parse::<u32>().ok())
                         .ok_or_else(|| {
-                            OmdbError::Transient("incomplete episode list from OMDb".into())
+                            OmdbError::InvalidRecord("incomplete episode list from OMDb".into())
                         })?;
                     if !positions.insert(number) {
-                        return Err(OmdbError::Transient(
+                        return Err(OmdbError::InvalidRecord(
                             "duplicate episode number in season list".into(),
                         ));
                     }
                     if let Some(id) = omdb_value(row.imdb_id.as_deref()) {
                         let id = provider_imdb_id(id).ok_or_else(|| {
-                            OmdbError::Transient("invalid episode ID in season list".into())
+                            OmdbError::InvalidRecord("invalid episode ID in season list".into())
                         })?;
                         if id == series_imdb_id || !seen.insert(id.clone()) {
-                            return Err(OmdbError::Transient(
+                            return Err(OmdbError::InvalidRecord(
                                 "conflicting episode IDs in season list".into(),
                             ));
                         }
                         ids.insert(number, id);
+                    }
+                    if let Some(day) = row.released.as_deref().and_then(AirDate::parse) {
+                        aired.push((day, number));
                     }
                     let rating =
                         crate::Core::scores::imdb_label(row.rating.as_deref().unwrap_or(""));
@@ -844,13 +943,15 @@ impl OmdbClient {
                     .as_deref()
                     .and_then(|t| t.trim().parse::<u32>().ok());
                 if total.is_some_and(|count| count < season) || length == 0 {
-                    return Err(OmdbError::Transient(
+                    return Err(OmdbError::InvalidRecord(
                         "inconsistent season list from OMDb".into(),
                     ));
                 }
                 self.check_season_ids(series_imdb_id, season, |id| seen.contains(id))?;
+                aired.sort_unstable();
                 Some(CachedSeason {
                     titles,
+                    aired,
                     counts: (length, total),
                     ids,
                 })
@@ -1193,7 +1294,7 @@ impl OmdbClient {
                     .as_deref()
                     .and_then(provider_imdb_id)
                     .ok_or_else(|| {
-                        OmdbError::Transient("OMDb returned an invalid episode ID".into())
+                        OmdbError::InvalidRecord("OMDb returned an invalid episode ID".into())
                     })?;
                 let key = (series_imdb_id.to_owned(), season);
                 self.check_season_ids(series_imdb_id, season, |other| other == id)?;
@@ -1209,17 +1310,17 @@ impl OmdbClient {
                     })
                 {
                     self.season_lengths.remove(&key);
-                    return Err(OmdbError::Transient(
+                    return Err(OmdbError::InvalidRecord(
                         "OMDb changed the episode ID from its season list".into(),
                     ));
                 }
-                let parent_conflicts = ep
-                    .series_id
-                    .as_deref()
-                    .is_some_and(|id| !id.trim().eq_ignore_ascii_case(series_imdb_id));
+                let parent_conflicts = omdb_value(ep.series_id.as_deref())
+                    .is_some_and(|id| !id.eq_ignore_ascii_case(series_imdb_id));
+                let kind_conflicts = omdb_value(ep.media_type.as_deref())
+                    .is_some_and(|kind| !kind.eq_ignore_ascii_case("episode"));
                 if id == series_imdb_id
                     || parent_conflicts
-                    || ep.media_type.is_some() && !ep.has_type("episode")
+                    || kind_conflicts
                     || ep
                         .season
                         .as_deref()
@@ -1231,7 +1332,7 @@ impl OmdbClient {
                         .and_then(|e| e.trim().parse::<u32>().ok())
                         != Some(episode)
                 {
-                    return Err(OmdbError::Transient(
+                    return Err(OmdbError::InvalidRecord(
                         "OMDb returned an inconsistent episode".into(),
                     ));
                 }
@@ -1266,16 +1367,32 @@ impl OmdbClient {
                 return Ok((unmatched_record(parsed, facts, now), None));
             };
             let series_id = series.imdb_id.clone().unwrap_or_default();
+            let position = match parsed.aired() {
+                None => Some((parsed.season, episode)),
+                Some(_) if series_id.is_empty() => None,
+                Some(day) => self
+                    .aired_on(
+                        &series_id,
+                        parsed.season,
+                        day,
+                        parsed.episode_title.as_deref(),
+                    )?
+                    .map(|(season, episode)| (Some(season), episode)),
+            };
+            // Many shows can share the name of a daily one. Only the day confirms this one.
+            let Some((season, episode)) = position else {
+                return Ok((unmatched_record(parsed, facts, now), None));
+            };
             let episode_data = if series_id.is_empty() {
                 None
             } else {
-                self.episode_by_number(&series_id, parsed.season, episode)?
+                self.episode_by_number(&series_id, season, episode)?
             };
             let record = series_record(
                 &series,
                 episode_data.as_ref(),
                 parsed,
-                parsed.season,
+                season,
                 episode,
                 facts,
                 now,
@@ -1313,19 +1430,46 @@ impl OmdbClient {
     /// genres, director, plot, and poster (each empty when OMDb has none). Cached for the
     /// client's lifetime; `Ok(None)` when OMDb does not know the ID.
     pub fn title_details(&mut self, imdb_id: &str) -> Result<Option<ExtendedDetails>, OmdbError> {
-        self.details_for_kind(imdb_id, "movie")
+        self.require_key()?;
+        let Some(id) = normalize_imdb_id(imdb_id) else {
+            return Ok(None);
+        };
+        let title = self
+            .movie_by_imdb_id(&id)
+            .map_err(IdLookupError::into_error)?;
+        Ok(title.as_ref().map(details_from))
+    }
+
+    /// The title a movie's own IMDb ID stands for. IMDb lists some movies as an episode (a
+    /// Christmas special) or a series (a miniseries in several files): under its own ID, that is
+    /// still the same title.
+    fn movie_by_imdb_id(
+        &mut self,
+        imdb_id: &str,
+    ) -> Result<Option<OmdbTitleResponse>, IdLookupError> {
+        let title = self.checked_title_by_id(imdb_id, None)?;
+        if title.as_ref().is_some_and(|title| {
+            !["movie", "episode", "series"]
+                .iter()
+                .any(|kind| title.has_type(kind))
+        }) {
+            return Err(IdLookupError::Conflict(OmdbError::InvalidRecord(
+                "OMDb returned a different kind of title".into(),
+            )));
+        }
+        Ok(title)
     }
 
     /// Return only the genre of a movie, with the reason a lookup failed.
     pub(crate) fn movie_genre(&mut self, imdb_id: &str) -> Result<Option<String>, IdLookupError> {
         self.require_key().map_err(IdLookupError::Request)?;
         if !imdb_data::valid_title_id(imdb_id) {
-            return Err(IdLookupError::Conflict(OmdbError::Transient(
+            return Err(IdLookupError::Conflict(OmdbError::InvalidRecord(
                 "Invalid stored movie identity".into(),
             )));
         }
         Ok(self
-            .checked_title_by_id(imdb_id, Some("movie"))?
+            .movie_by_imdb_id(imdb_id)?
             .and_then(|title| title.genre))
     }
 
@@ -1345,17 +1489,17 @@ impl OmdbClient {
         self.require_key()?;
         let id = provider_imdb_id(episode)
             .filter(|id| series.is_none_or(|s| !id.eq_ignore_ascii_case(s.trim())))
-            .ok_or_else(|| OmdbError::Transient("Invalid stored episode identity".into()))?;
+            .ok_or_else(|| OmdbError::InvalidRecord("Invalid stored episode identity".into()))?;
         let Some(title) = self.title_by_imdb_id(&id, Some("episode"))? else {
             return Ok(None);
         };
-        if let Some(parent) = title.series_id.as_deref()
+        if let Some(parent) = omdb_value(title.series_id.as_deref())
             && (provider_imdb_id(parent).is_none()
-                || id.eq_ignore_ascii_case(parent.trim())
-                || series.is_some_and(|s| !parent.trim().eq_ignore_ascii_case(s.trim())))
+                || id.eq_ignore_ascii_case(parent)
+                || series.is_some_and(|s| !parent.eq_ignore_ascii_case(s.trim())))
         {
             self.titles_by_id.remove(&id);
-            return Err(OmdbError::Transient(
+            return Err(OmdbError::InvalidRecord(
                 "OMDb returned an episode of another series".into(),
             ));
         }
@@ -1415,7 +1559,7 @@ impl OmdbClient {
                         .as_deref()
                         .is_some_and(|returned| !returned.trim().eq_ignore_ascii_case(&id)) =>
             {
-                Err(OmdbError::Transient(
+                Err(OmdbError::InvalidRecord(
                     "OMDb returned an incomplete or inconsistent poster response".into(),
                 ))
             }
@@ -1482,14 +1626,23 @@ impl OmdbClient {
                          Enter the episode's own IMDb ID instead."
                     ));
                 };
+                let title = parsed.episode_title.as_deref();
+                let listed = match parsed.aired() {
+                    Some(day) => self
+                        .aired_on(&imdb_id, parsed.season, day, title)
+                        .map_err(|e| e.to_string())?,
+                    None => None,
+                };
+                let (season, episode) =
+                    listed.map_or((parsed.season, episode), |(season, n)| (Some(season), n));
                 let episode_data = self
-                    .episode_by_number(&imdb_id, parsed.season, episode)
+                    .episode_by_number(&imdb_id, season, episode)
                     .map_err(|e| e.to_string())?;
                 series_record(
                     &data,
                     episode_data.as_ref(),
                     parsed,
-                    parsed.season,
+                    season,
                     episode,
                     facts,
                     now,

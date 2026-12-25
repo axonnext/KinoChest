@@ -693,6 +693,200 @@ fn many_filtered_collections_keep_hidden_members_and_stable_ties() {
 }
 
 #[test]
+fn dated_show_outranks_its_watched_namesake_and_keeps_the_premiere() {
+    for (title, bare) in [("Sherlock (2010)", "Sherlock"), ("24 [2010]", "24")] {
+        let mut first = show_episode(title, "tt1000001", "Drama", 1, 1, true);
+        let mut next = show_episode(title, "tt1000001", "Drama", 1, 2, false);
+        for row in [&mut first, &mut next] {
+            if let AxonCatalogRecord::TvSeriesEpisode { year_display, .. } = row {
+                *year_display = "2010 - 2017".into();
+            }
+        }
+        if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut first {
+            *episode_name = bare.into();
+        }
+        let lib = catalog(vec![("first.mkv", first), ("next.mkv", next)]);
+        let run = format!("{bare} (2010 - 2017)");
+        assert_eq!(movie_display_title(title, "2010 - 2017"), run);
+        for query in [bare.to_uppercase(), format!("{bare} (2010)"), run] {
+            for view in [TitleView::Shelf, TitleView::List] {
+                let results = project_titles(&lib, &query, &Scope::Everything, view, false);
+                assert_eq!(results.series[0].matches.count, 2, "{query}");
+                assert!(results.series[0].matches.target.is_none(), "{query}");
+            }
+            let group = "id:tt1000001";
+            assert_eq!(
+                landing::series_action_target(&lib, group, &Scope::Everything, &query),
+                Ok(None)
+            );
+            let next = next_to_watch(&lib, &query, &Scope::Everything);
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].video_key(), "next.mkv");
+        }
+        let wrong = format!("{bare} (2017)");
+        assert_eq!(
+            episode_search_matches(&lib, "id:tt1000001", &wrong).count,
+            0
+        );
+    }
+    assert_eq!(movie_display_title("1917", "2019"), "1917 (2019)");
+    assert_eq!(
+        movie_display_title("River (2004)", "2020"),
+        "River (2004) (2020)"
+    );
+}
+
+#[test]
+fn movie_accepts_the_whole_provider_spelling_but_not_a_hidden_date_fragment() {
+    let mut row = named_movie("River [2004]", "2004", "Drama", "8");
+    row.set_raw_filename("z.mkv".into());
+    let lib = catalog(vec![("z.mkv", row)]);
+    for (query, expected) in [
+        ("RIVER [2004]", 1),
+        ("River (2004)", 1),
+        ("[2004]", 0),
+        ("River [200", 0),
+        ("River [2020]", 0),
+    ] {
+        for view in [TitleView::Shelf, TitleView::List] {
+            let results = project_titles(&lib, query, &Scope::Everything, view, false);
+            assert_eq!(results.films.len(), expected, "{query}");
+        }
+    }
+}
+
+fn check_search_views(lib: &AxonDirectoryCatalog, query: &str, expected: usize) {
+    for view in [TitleView::Shelf, TitleView::List] {
+        let results = project_titles(lib, query, &Scope::Everything, view, false);
+        let episodes = results
+            .series
+            .iter()
+            .map(|series| series.matches.count)
+            .sum::<usize>();
+        assert_eq!(results.films.len() + episodes, expected, "{query}");
+    }
+}
+
+#[test]
+fn corrected_premiere_overrides_old_episode_labels_and_filenames() {
+    let mut first = show_episode("Meadow (2019)", "tt1000001", "Drama", 1, 1, true);
+    first.set_raw_filename("Meadow [2019] S01E01.mkv".into());
+    let mut next = show_episode("Meadow Hills [2024]", "tt1000001", "Drama", 1, 2, false);
+    for (row, year, stamp) in [(&mut first, "2019", 100), (&mut next, "2024", 200)] {
+        if let AxonCatalogRecord::TvSeriesEpisode {
+            year_display,
+            last_lookup_unix_secs,
+            ..
+        } = row
+        {
+            *year_display = year.into();
+            *last_lookup_unix_secs = stamp;
+        }
+    }
+    let mut movie = named_movie("Meadow", "2024", "Drama", "7");
+    movie.set_raw_filename("Meadow (2019) BluRay.mkv".into());
+    let lib = catalog(vec![
+        ("first.mkv", first),
+        ("next.mkv", next),
+        ("film.mkv", movie),
+    ]);
+    assert_eq!(
+        series_title(&lib, "id:tt1000001").as_deref(),
+        Some("Meadow (2024)")
+    );
+    for query in ["Meadow [2019]", "Meadow (2019)"] {
+        check_search_views(&lib, query, 0);
+        assert!(next_to_watch(&lib, query, &Scope::Everything).is_empty());
+    }
+    check_search_views(&lib, "Meadow (2024)", 3);
+    check_search_views(&lib, "Meadow Hills [2024]", 1);
+    assert_eq!(
+        episode_search_target(&lib, "id:tt1000001", "Meadow [2019] S01E01.mkv"),
+        Some("first.mkv")
+    );
+}
+
+#[test]
+fn full_bracketed_premieres_survive_a_refresh_and_choose_the_right_title() {
+    let mut remake = named_movie("River", "2021", "Drama", "8");
+    remake.set_raw_filename("River (2004) BluRay.mkv".into());
+    let mut first = show_episode("Baker’s Field", "tt1000001", "Drama", 1, 1, true);
+    let mut next = show_episode("Baker’s Field", "tt1000001", "Drama", 1, 2, false);
+    for row in [&mut first, &mut next] {
+        if let AxonCatalogRecord::TvSeriesEpisode { year_display, .. } = row {
+            *year_display = "2010 - 2018".into();
+        }
+    }
+    if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut first {
+        *episode_name = "Baker's Field [2010]".into();
+    }
+    let lib = catalog(vec![
+        ("original.mkv", named_movie("River", "2004", "Drama", "8")),
+        ("other.mkv", named_movie("The River", "2004", "Drama", "8")),
+        ("remake.mkv", remake),
+        ("first.mkv", first),
+        ("next.mkv", next),
+    ]);
+    for (query, expected) in [
+        ("RIVER [2004]", 1),
+        ("[2004]", 0),
+        ("River [200", 0),
+        ("River [2020]", 0),
+        ("BAKER'S FIELD [2010]", 2),
+        ("Baker’s Field [2018]", 0),
+    ] {
+        check_search_views(&lib, query, expected);
+    }
+    for (query, key) in [
+        ("River [2004]", "original.mkv"),
+        ("River (2004) BluRay.mkv", "remake.mkv"),
+        ("Baker's Field [2010]", "next.mkv"),
+    ] {
+        let choices = next_to_watch(&lib, query, &Scope::Everything);
+        assert_eq!(choices.len(), 1, "{query}");
+        assert_eq!(choices[0].video_key(), key, "{query}");
+    }
+    assert_eq!(
+        episode_search_target(&lib, "id:tt1000001", "Baker's Field [2010]"),
+        None
+    );
+}
+
+#[test]
+fn title_search_keeps_unicode_and_dates_in_both_views() {
+    for (title, year) in [
+        ("Northern Lights", "2025"),
+        ("D’Été", "2025"),
+        ("River [2004]", "2004"),
+        ("River (2004)", "2021"),
+        ("Night", "1999 - Present"),
+        ("Straße", "2000"),
+    ] {
+        let mut row = named_movie(title, year, "Drama", "8");
+        row.set_raw_filename("z.mkv".into());
+        let lib = catalog(vec![("z.mkv", row)]);
+        let display = movie_display_title(title, year);
+        for text in [
+            "Lights",
+            "Northern Lights (2025)",
+            "Lights (20",
+            "RIVER (2004)",
+            "present",
+            "Night",
+            "D'Été",
+            "strasse",
+            "a much longer query",
+        ] {
+            let hit = title_search_key(&display).contains(&title_search_key(text));
+            for view in [TitleView::Shelf, TitleView::List] {
+                let matches = project_titles(&lib, text, &Scope::Everything, view, false);
+                assert_eq!(matches.films.len(), usize::from(hit), "{title} / {text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_tv_search_ignores_positions_without_changing_literal_movie_titles() {
     let lib = catalog(vec![
         (
@@ -1496,6 +1690,48 @@ fn covers_carry_what_the_shelf_shows() {
     assert_eq!((home.link_label, home.has_link), ("Open on IMDb", false));
     let bb = &view.sections[1].shelves[1].covers[0];
     assert_eq!((bb.link_label, bb.has_link), ("Open on IMDb", true));
+}
+
+#[test]
+fn continue_watching_skips_tagged_clips_and_finds_named_episodes_in_both_folders() {
+    let mut library = AxonDirectoryCatalog::default();
+    let group = "id:tt1000001";
+    let first = "Show/Season 1/01 - Pilot.mkv";
+    let next = "Show/Show.S01E02 - The Trailer.mkv";
+    let last = "Show/Season 2/01 - A Free Sample.mkv";
+    for (key, season, number, title) in [
+        (first, 1, 1, "Pilot"),
+        ("Show/Show.S01E01.trailer.1080p.WEB-DL.mkv", 1, 1, "Pilot"),
+        (
+            "Show/Season 1/Show.1x02.SAMPLE.720p.mkv",
+            1,
+            2,
+            "The Trailer",
+        ),
+        (next, 1, 2, "The Trailer"),
+        ("Show/Show.S02E01-teaser.2160p.mkv", 2, 1, "A Free Sample"),
+        (last, 2, 1, "A Free Sample"),
+    ] {
+        let mut row = show_episode("Show", "tt1000001", "Drama", season, number, key == first);
+        if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut row {
+            *episode_name = title.into();
+        }
+        library.entries.insert(key.into(), row);
+    }
+    library.reindex_series();
+    let scope = Scope::ContinueWatching;
+    for (expected, progress) in [(next, "1/3"), (last, "2/3")] {
+        assert_eq!(next_episode(&library, group).unwrap(), expected);
+        assert_eq!(
+            landing::series_action_target(&library, group, &scope, ""),
+            Ok(Some(expected))
+        );
+        let view = build_shelf_view(&library, "", &scope, SortMode::TitleAsc);
+        assert_eq!(view.sections[0].shelves[0].covers[0].progress, progress);
+        library.entries.get_mut(expected).unwrap().set_watched(true);
+    }
+    assert_eq!(partly_watched_count(&library), 0);
+    assert_eq!(next_episode(&library, group).unwrap(), first);
 }
 
 #[test]
@@ -3145,4 +3381,139 @@ fn standard_shelves_are_alphabetical_and_complete() {
     assert_eq!(names.len(), SPECIFICITY.len());
     assert!(names.windows(2).all(|w| w[0] <= w[1]));
     assert!(names.contains(&"Sci-Fi"));
+}
+
+#[test]
+fn movie_search_defers_genre_ranking_without_losing_overrides_or_cleaned_labels() {
+    let mut custom = movie("Drama", "Crème du Nord");
+    custom.set_raw_filename("file.mkv".into());
+    let lib = catalog(vec![
+        ("override.mkv", custom),
+        ("mixed.mkv", movie("Music,N/A,Comedy", "")),
+        ("unknown.mkv", movie("N/A", "")),
+        ("plain.mkv", movie("Drama", "")),
+    ]);
+    for (query, expected) in [
+        ("Cre\u{300}me du Nord", 1),
+        ("Music, Comedy", 1),
+        ("unsorted", 1),
+        ("drama", 2),
+        ("another movie title", 0),
+    ] {
+        check_search_views(&lib, query, expected);
+    }
+    let query = CatalogQuery::new(&lib, "another movie title");
+    let row = &lib.entries["plain.mkv"];
+    let genre = std::cell::OnceCell::new();
+    assert!(!query.matches_movie("plain.mkv", Some("T"), "2000", row, &genre));
+    assert!(genre.get().is_none());
+}
+
+#[test]
+fn uniform_show_search_keeps_remake_years_and_regular_episode_progress() {
+    let row =
+        |number, watched| show_episode("Baker’s Field", "tt1000001", "Drama", 1, number, watched);
+    let mut remake = show_episode("Baker's Field", "tt1000002", "Drama", 1, 1, false);
+    if let AxonCatalogRecord::TvSeriesEpisode { year_display, .. } = &mut remake {
+        *year_display = "2024".into();
+    }
+    let mut third = row(3, false);
+    if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut third {
+        *episode_name = "Amber Frost".into();
+    }
+    let lib = catalog(vec![
+        ("opening-trailer.mkv", row(1, false)),
+        ("part-two.mkv", row(2, true)),
+        ("part-three.mkv", third),
+        ("remake.mkv", remake),
+    ]);
+    let query = "Baker's Field [2010]";
+    check_search_views(&lib, query, 3);
+    check_search_views(&lib, "Amber Frost", 1);
+    check_search_views(&lib, "Episode 3", 0);
+    for view in [TitleView::Shelf, TitleView::List] {
+        let titles = project_titles(&lib, query, &Scope::Everything, view, false);
+        let visible = titles
+            .series
+            .iter()
+            .find(|show| show.matches.count > 0)
+            .unwrap();
+        assert_eq!(visible.progress.total, 2);
+        assert_eq!(visible.progress.watched, 1);
+        assert_eq!(visible.next.unwrap().0, "part-three.mkv");
+        assert_eq!(visible.genre, "Drama");
+    }
+    let view = build_shelf_view(&lib, query, &Scope::Everything, SortMode::TitleAsc);
+    assert_eq!(view.sections[0].shelves[0].covers[0].label_year, Some(2010));
+}
+
+#[test]
+fn episode_runs_preserve_individual_keys_and_catalogue_order() {
+    let mut cat = AxonDirectoryCatalog::default();
+    for (n, id) in [
+        "tt1000001",
+        "tt1000001",
+        "?",
+        "?",
+        "",
+        "tt1000002",
+        "tt1000001",
+        "tt1000001",
+        "tt1000001",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = crate::Core::fixtures::episode(id, "2020", 1, n as u32 + 1);
+        if let AxonCatalogRecord::TvSeriesEpisode { series_tvdb_id, .. } = &mut row
+            && id == "?"
+        {
+            *series_tvdb_id = (n + 100).to_string();
+        }
+        cat.entries.insert(format!("episode-{n}.mkv"), row);
+    }
+    let rows: Vec<_> = cat.entries.iter().collect();
+    let individual: Vec<_> = rows
+        .iter()
+        .map(|&(key, row)| (key, cat.series_links.key(row).unwrap()))
+        .collect();
+    let mut grouped = Vec::new();
+    let mut sizes = Vec::new();
+    cat.series_links.visit_episode_runs(&rows, |group, run| {
+        sizes.push(run.len());
+        grouped.extend(run.iter().map(|&(key, _)| (key, group.clone())));
+    });
+    assert_eq!(grouped, individual);
+    assert_eq!(sizes, [2, 1, 1, 1, 1, 3]);
+}
+
+#[test]
+fn movie_phrases_can_start_after_an_earlier_space_and_end_at_the_last_letter() {
+    let mut cat = AxonDirectoryCatalog::default();
+    for (n, name) in [
+        "  A Red Red Moon  ",
+        "A Red Blue Moon",
+        "L'Aube du Nord",
+        "Café du Nord",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = crate::Core::fixtures::movie(name, "2018", "7.2", false);
+        let filename = format!("disk-{n}.mkv");
+        row.set_raw_filename(filename.clone());
+        cat.entries.insert(filename, row);
+    }
+    for (query, count) in [
+        ("A RED RED MOON", 1),
+        ("red moon", 1),
+        ("red red", 1),
+        ("RED BLUE", 1),
+        ("du nord", 2),
+        ("L’Aube du", 1),
+        ("Cafe\u{301} du", 1),
+        ("red green", 0),
+    ] {
+        check_search_views(&cat, query, count);
+    }
 }

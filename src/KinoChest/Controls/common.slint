@@ -67,14 +67,18 @@ export component Button {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <int> layer;
-    private property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
+    // Whether it can be used now, which it cannot behind a dialog.
+    out property <bool> interactive: root.enabled && FocusHistory.layer == root.layer;
     // The label a screen reader reads out, when it is not `text`: a button whose label is drawn
     // over it has none (see `ElidedButton`).
     in property <string> screen-reader-label: root.text;
     out property <bool> pressed: inner.pressed;
-    out property <bool> has-focus: inner.has-focus;
-    // Whether Fluent draws its focus ring, which it does when it has the focus and is enabled.
-    private property <bool> focus-ring: root.has-focus && root.interactive;
+    out property <bool> has-focus: inner.has-focus || default-action.has-focus;
+    private property <bool> focus-ring: inner.has-focus && root.interactive;
+    private property <bool> restore-ring;
+    changed has-focus => {
+        if (root.has-focus) { root.restore-ring = inner.has-focus; }
+    }
 
     callback clicked;
 
@@ -84,10 +88,13 @@ export component Button {
     min-height: inner.min-height;
     horizontal-stretch: inner.horizontal-stretch;
     vertical-stretch: inner.vertical-stretch;
-    forward-focus: inner;
+    forward-focus: default-action;
     bookmark := FocusBookmark {
         focused: root.has-focus;
-        restore => { if (root.interactive) { inner.focus(); } }
+        restore => {
+            // Leave the dialog on its safe default after a mouse click.
+            if (root.interactive && root.restore-ring) { inner.focus(); }
+        }
     }
 
     inner := StdButton {
@@ -98,8 +105,28 @@ export component Button {
         enabled: root.interactive;
         accessible-label: root.screen-reader-label;
         clicked => {
+            root.restore-ring = inner.has-focus;
             bookmark.remember();
             root.clicked();
+        }
+    }
+
+    // A dialog gives its safe action (Abort, Cancel or Close) the keys on
+    // opening. Keep its normal frame until the user navigates with Tab.
+    // Placed after the real button so the first Tab still reaches the next
+    // action. Tab traversal skips this scope and focuses the standard button.
+    default-action := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.interactive;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (root.interactive && (event.text == Key.Return || event.text == Key.Space)) {
+                inner.clicked();
+                return accept;
+            }
+            return reject;
         }
     }
 
@@ -214,8 +241,8 @@ export component ComboBox {
     in property <bool> fit-widest: false;
     in-out property <int> current-index <=> inner.current-index;
     out property <bool> has-focus: inner.has-focus;
-    // Whether Fluent draws its focus ring (see `Button`).
-    private property <bool> focus-ring: root.has-focus && root.interactive;
+    // A popup returning focus after a mouse selection keeps the ordinary frame.
+    private property <bool> focus-ring: inner.focus-visible;
 
     callback selected();
 
@@ -358,8 +385,12 @@ export component ModalScrim inherits Rectangle {
 // use (see `Theme`).
 export component ElidedButton inherits Rectangle {
     in property <string> text;
+    in property <string> screen-reader-label: root.text;
     in property <bool> primary;
     in property <bool> enabled: true;
+    // What stays free at each end of the label. The standard Button leaves the same, which pushes a
+    // label out of the middle where the button is too narrow for it.
+    in property <length> label-margin: 12px;
 
     callback clicked();
 
@@ -373,21 +404,21 @@ export component ElidedButton inherits Rectangle {
         height: 100%;
         primary: root.primary;
         enabled: root.enabled;
-        screen-reader-label: root.text;
+        screen-reader-label: root.screen-reader-label;
         clicked => {
             root.clicked();
         }
     }
 
     Text {
-        x: 12px;
-        width: parent.width - 24px;
+        x: root.label-margin;
+        width: parent.width - 2 * root.label-margin;
         height: parent.height;
         text: root.text;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
-        color: !root.enabled ? (root.primary ? Theme.label-disabled-accent : Theme.label-disabled)
+        color: !button.interactive ? (root.primary ? Theme.label-disabled-accent : Theme.label-disabled)
             : button.pressed ? (root.primary ? Theme.label-pressed-accent : Theme.label-pressed)
             : root.primary ? Palette.accent-foreground : Palette.control-foreground;
         accessible-role: none;

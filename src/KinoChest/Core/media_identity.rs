@@ -1,5 +1,12 @@
 //! Identity checks for scan reconciliation and user-confirmed file operations.
 //! These routines do disk I/O. Call them on the worker that owns the operation.
+//!
+//! Windows gives every file a number. On NTFS it stays with the file. FAT, FAT32 and exFAT, the
+//! file systems of USB sticks, memory cards and many external drives, derive it from the place of
+//! the file's entry in its folder: moving the file changes it, a longer name can, and Microsoft
+//! promises neither that it lasts nor that it is unique. There, a number only tells whether a
+//! name still stands for the same file a moment later ([`object_key`], [`file_key`]). It is
+//! never saved, and nothing that was saved with it is compared with it ([`lasting_key`]).
 
 use crate::Core::{
     models::FileFingerprint,
@@ -41,18 +48,159 @@ pub(crate) fn file_key(file: &fs::File) -> io::Result<[u64; 2]> {
 }
 
 #[cfg(windows)]
-pub(crate) fn object_key(path: &Path) -> io::Result<[u64; 2]> {
+fn open_object(path: &Path) -> io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS permits directories
-        .open(path)?;
-    file_key(&file)
+        .open(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn object_key(path: &Path) -> io::Result<[u64; 2]> {
+    file_key(&open_object(path)?)
 }
 
 #[cfg(windows)]
 pub(crate) fn file_key(file: &fs::File) -> io::Result<[u64; 2]> {
     file_information(file).map(|(key, _)| key)
+}
+
+/// The number of `file`, which was opened as `path`: `None` on a drive whose numbers do not stay
+/// with their files.
+#[cfg(windows)]
+fn own_key(path: &Path, file: &fs::File) -> io::Result<Option<[u64; 2]>> {
+    let (key, _) = volume_information(file)?;
+    if key[0] != 0 && !numbers_last(path, file, key[0]) {
+        return Ok(None);
+    }
+    stable(key).map(Some)
+}
+
+#[cfg(not(windows))]
+fn own_key(path: &Path, file: &fs::File) -> io::Result<Option<[u64; 2]>> {
+    if numbers_last_below(path) {
+        file_key(file).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// The number of `file`, which was opened as `path`, if it stays with the file.
+#[cfg(windows)]
+pub(crate) fn lasting_key(path: &Path, file: &fs::File) -> Option<[u64; 2]> {
+    own_key(path, file).ok().flatten()
+}
+
+/// Whether `file`, opened as `path`, is another file than the one a number was saved for.
+pub(crate) fn is_another_file(path: &Path, file: &fs::File, saved: Option<[u64; 2]>) -> bool {
+    saved.is_some_and(|saved| match own_key(path, file) {
+        Ok(key) => key.is_some_and(|key| key != saved),
+        Err(_) => true,
+    })
+}
+
+/// Whether the drive that `folder` is on gives its files numbers that do not stay with them.
+pub(crate) fn numbers_change(folder: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        open_object(folder)
+            .and_then(|file| own_key(folder, &file))
+            .is_ok_and(|key| key.is_none())
+    }
+    #[cfg(not(windows))]
+    {
+        !numbers_last_below(folder)
+    }
+}
+
+/// Asks Windows for the name of the drive's file system, once for each drive (`volume` is its
+/// serial number). A drive that does not say keeps its numbers.
+#[cfg(windows)]
+fn numbers_last(path: &Path, file: &fs::File, volume: u64) -> bool {
+    use std::{
+        collections::HashMap,
+        os::windows::io::AsRawHandle,
+        sync::{LazyLock, Mutex},
+    };
+    static DRIVES: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumeInformationByHandleW(
+            file: *mut std::ffi::c_void,
+            name: *mut u16,
+            name_len: u32,
+            serial: *mut u32,
+            longest_name: *mut u32,
+            flags: *mut u32,
+            system: *mut u16,
+            system_len: u32,
+        ) -> i32;
+    }
+    if !numbers_last_below(path) {
+        return false;
+    }
+    let drives = || DRIVES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&known) = drives().get(&volume) {
+        return known;
+    }
+    let none = std::ptr::null_mut;
+    let mut system = [0u16; 32];
+    // SAFETY: file owns a live HANDLE. Windows takes null for each value that is not wanted, and
+    // writes at most system_len characters, including the terminating zero, to `system`.
+    let answered = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            none(),
+            none(),
+            none(),
+            system.as_mut_ptr(),
+            system.len() as u32,
+        )
+    } != 0;
+    if !answered {
+        return true;
+    }
+    let end = system.iter().position(|c| *c == 0).unwrap_or(system.len());
+    let last = !changes_numbers(&String::from_utf16_lossy(&system[..end]));
+    drives().insert(volume, last);
+    last
+}
+
+/// The file systems whose numbers do not stay with their files, as Windows names them.
+#[cfg(any(windows, test))]
+fn changes_numbers(file_system: &str) -> bool {
+    ["FAT", "FAT32", "exFAT"]
+        .iter()
+        .any(|name| file_system.eq_ignore_ascii_case(name))
+}
+
+/// Tests can take a folder for one on a FAT32 or exFAT drive.
+#[cfg(not(test))]
+pub(crate) fn numbers_last_below(_: &Path) -> bool {
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn numbers_last_below(path: &Path) -> bool {
+    !fat_folders().iter().any(|folder| path.starts_with(folder))
+}
+
+#[cfg(test)]
+fn fat_folders() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    static FOLDERS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    FOLDERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes `folder` for one on a FAT32 or exFAT drive for the rest of the test run. Give it a
+/// folder of the test's own.
+#[cfg(test)]
+pub(crate) fn pretend_fat(folder: &Path) {
+    let mut folders = fat_folders();
+    folders.push(folder.to_owned());
+    folders.extend(folder.canonicalize());
 }
 
 /// Read the number of directory entries for the same object that was
@@ -97,6 +245,24 @@ pub(crate) fn single_link(file: &fs::File) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn file_information(file: &fs::File) -> io::Result<([u64; 2], u32)> {
+    let (key, links) = volume_information(file)?;
+    Ok((stable(key)?, links))
+}
+
+#[cfg(windows)]
+fn stable([volume, index]: [u64; 2]) -> io::Result<[u64; 2]> {
+    if volume == 0 || index == 0 {
+        return Err(io::Error::other(
+            "The drive supplies no stable object identity.",
+        ));
+    }
+    Ok([volume, index])
+}
+
+/// The drive's serial number, the file's own number (either can be zero, for none) and how many
+/// names the file has.
+#[cfg(windows)]
+fn volume_information(file: &fs::File) -> io::Result<([u64; 2], u32)> {
     use std::os::windows::io::AsRawHandle;
     // BY_HANDLE_FILE_INFORMATION consists of 13 consecutive DWORDs, including
     // the three FILETIMEs. Query the opened object, not a drive-letter string.
@@ -120,11 +286,6 @@ fn file_information(file: &fs::File) -> io::Result<([u64; 2], u32)> {
     // uses the C layout required by GetFileInformationByHandle.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
-    }
-    if info.volume == 0 || (info.index_hi == 0 && info.index_lo == 0) {
-        return Err(io::Error::other(
-            "The drive supplies no stable object identity.",
-        ));
     }
     let index = (u64::from(info.index_hi) << 32) | u64::from(info.index_lo);
     Ok(([u64::from(info.volume), index], info.links))
@@ -163,16 +324,57 @@ pub(crate) fn file_id(file: &fs::File) -> io::Result<String> {
     file_key(file).map(format_key)
 }
 
+/// The identity of a library's folder: its drive and its own number. Where numbers do not last,
+/// the drive alone, with a zero for the folder. (The top folder of such a drive has no entry
+/// anywhere that a number could come from.)
 pub fn root_id(path: &Path) -> Option<String> {
     let root = path.canonicalize().ok()?;
     if !root.is_dir() {
         return None;
     }
-    object_id(&root).ok()
+    #[cfg(windows)]
+    let (key, volume) = {
+        let file = open_object(&root).ok()?;
+        (
+            own_key(&root, &file).ok()?,
+            volume_information(&file).ok()?.0[0],
+        )
+    };
+    #[cfg(not(windows))]
+    let (key, volume) = (path_key(&root).ok()?, object_key(&root).ok()?[0]);
+    Some(format_key(key.unwrap_or([volume, 0])))
+}
+
+/// The number of the file or folder at `path`, as [`own_key`].
+fn path_key(path: &Path) -> io::Result<Option<[u64; 2]>> {
+    #[cfg(windows)]
+    {
+        own_key(path, &open_object(path)?)
+    }
+    #[cfg(not(windows))]
+    {
+        if numbers_last_below(path) {
+            object_key(path).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Whether `current` is the folder that a library was last known by as `saved`. Versions before
+/// 1.1.0 also saved a number for a folder whose number does not last.
+pub(crate) fn same_root(saved: &str, current: &str) -> bool {
+    let split = |id: &str| {
+        id.rsplit_once('-')
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    };
+    saved == current
+        || matches!((split(saved), split(current)), (Some((drive, _)), Some((now, number)))
+            if drive == now && number.bytes().all(|c| c == b'0'))
 }
 
 pub fn check_root(folder: &Path, expected: &str) -> io::Result<()> {
-    if !expected.is_empty() && root_id(folder).as_deref() != Some(expected) {
+    if !expected.is_empty() && !root_id(folder).is_some_and(|now| same_root(expected, &now)) {
         return Err(io::Error::other(
             "The library drive changed or is offline. Reconnect the original drive.",
         ));
@@ -263,7 +465,8 @@ pub fn playable(root: &Path, path: &Path) -> io::Result<PathBuf> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
-    object: [u64; 2],
+    /// `None` on a drive whose numbers do not last.
+    object: Option<[u64; 2]>,
     size: u64,
     modified: SystemTime,
     canonical: PathBuf,
@@ -299,7 +502,7 @@ impl Identity {
             return Err(changed());
         }
         Ok(Self {
-            object: object_key(path)?,
+            object: path_key(path)?,
             size: meta.len(),
             modified: meta.modified()?,
             canonical,
@@ -308,12 +511,12 @@ impl Identity {
     }
 
     pub fn fingerprint(&self) -> FileFingerprint {
-        FileFingerprint::from_metadata(self.size, self.modified).with_object(Some(self.object))
+        FileFingerprint::from_metadata(self.size, self.modified).with_object(self.object)
     }
 
     pub fn matches_catalog(&self, expected: &FileFingerprint) -> bool {
         expected.modified_unix_secs != 0
-            && expected.object.is_none_or(|key| key == self.object)
+            && (self.object.is_none() || expected.object.is_none_or(|key| Some(key) == self.object))
             && FileFingerprint::from_metadata(self.size, self.modified) == expected.content_stamp()
     }
 
@@ -376,9 +579,10 @@ mod tests {
         fs::write(&path, b"first").unwrap();
         let selected = Identity::capture(&root, &path, false).unwrap();
         let fingerprint =
-            FileFingerprint::from_metadata(5, selected.modified).with_object(Some(selected.object));
+            FileFingerprint::from_metadata(5, selected.modified).with_object(selected.object);
+        assert!(selected.object.is_some());
         let file = fs::File::open(&path).unwrap();
-        assert_eq!(file_key(&file).unwrap(), selected.object);
+        assert_eq!(file_key(&file).ok(), selected.object);
         assert_eq!(file_id(&file).unwrap(), object_id(&path).unwrap());
         let mut different = fingerprint;
         different.modified_subsec_nanos ^= 1;
@@ -398,7 +602,7 @@ mod tests {
             .unwrap();
         let replacement = Identity::capture(&root, &path, false).unwrap();
         assert!(!replacement.matches_catalog(&fingerprint));
-        assert_eq!(file_key(&file).unwrap(), selected.object);
+        assert_eq!(file_key(&file).ok(), selected.object);
         assert_ne!(file_id(&file).unwrap(), object_id(&path).unwrap());
         assert_eq!(replacement.modified, selected.modified);
         assert!(!selected.unchanged(&root, &path));
@@ -430,6 +634,62 @@ mod tests {
             assert!(Identity::capture(&root, &path, false).is_err());
             assert!(Identity::capture(&root, &outside, true).is_err());
         }
+    }
+
+    #[test]
+    fn numbers_count_only_where_they_stay_with_their_files() {
+        for name in ["FAT", "FAT32", "exFAT", "EXFAT"] {
+            assert!(changes_numbers(name), "{name}");
+        }
+        for name in ["NTFS", "ReFS", "CDFS", "UDF", "", "FATX"] {
+            assert!(!changes_numbers(name), "{name}");
+        }
+        let scratch = Scratch::new("fat32");
+        let root = scratch.directory("Movies");
+        let (path, other) = (root.join("Alien.mkv"), root.join("Heat.mkv"));
+        fs::write(&path, b"video").unwrap();
+        fs::write(&other, b"video").unwrap();
+        let numbered = root_id(&root).unwrap();
+        let first = Identity::capture(&root, &path, false).unwrap();
+        let second = object_key(&other).unwrap();
+        let file = fs::File::open(&path).unwrap();
+        assert!(!numbers_change(&root));
+        assert!(!is_another_file(&path, &file, None));
+        assert!(!is_another_file(&path, &file, first.object));
+        assert!(is_another_file(&path, &file, Some(second)));
+        assert!(!first.matches_catalog(&first.fingerprint().with_object(Some(second))));
+
+        pretend_fat(&root);
+        assert!(numbers_change(&root) && numbers_change(&path));
+        assert!(!numbers_change(&scratch.0), "only below that folder");
+        // A number saved there by an earlier version says nothing.
+        assert!(!is_another_file(&path, &file, Some(second)));
+        let now = Identity::capture(&root, &path, false).unwrap();
+        assert_eq!(now.fingerprint(), first.fingerprint().content_stamp());
+        assert!(now.matches_catalog(&first.fingerprint().with_object(Some(second))));
+        assert!(now.unchanged(&root, &path));
+        fs::write(&path, b"longer video").unwrap();
+        assert!(!now.unchanged(&root, &path));
+        // The library itself is known by its drive.
+        let drive = root_id(&root).unwrap();
+        assert!(drive != numbered && drive.ends_with('0'));
+        check_root(&root, &numbered).unwrap();
+        check_root(&root, &drive).unwrap();
+    }
+
+    #[test]
+    fn a_library_folder_without_a_lasting_number_is_known_by_its_drive() {
+        let drive = "win-1a2b3c4d-0000000000000000";
+        let numbered = "win-1a2b3c4d-000000000000002a";
+        assert!(same_root(drive, drive) && same_root(numbered, numbered));
+        assert!(same_root(numbered, drive), "saved by an earlier version");
+        // On a drive whose numbers last, the number has to be the same.
+        assert!(!same_root(drive, numbered));
+        assert!(!same_root("win-1a2b3c4d-000000000000002b", numbered));
+        assert!(!same_root("win-ffffffff-000000000000002a", drive));
+        assert!(!same_root("", drive) && !same_root(drive, ""));
+        assert!(!same_root("unix-803-10", "unix-803-1"));
+        assert!(same_root("unix-803-10", "unix-803-0"));
     }
 
     #[test]

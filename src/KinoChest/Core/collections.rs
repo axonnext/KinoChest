@@ -10,6 +10,7 @@ use crate::Core::{
     imdb_data::valid_title_id,
     models::{AxonCatalogRecord, AxonDirectoryCatalog, native_id},
     parallel,
+    replies::Failures,
     tmdb::{TmdbClient, TmdbCollection, TmdbError, TmdbFound, TmdbToken},
 };
 use std::collections::HashMap;
@@ -77,8 +78,8 @@ pub struct Found {
     pub checked: u64,
 }
 
-/// Asks TMDB for each movie's collection. A bad record stays due, while a
-/// service failure or cancellation stops the pass.
+/// Asks TMDB for each movie's collection. A movie with a bad record, or without an answer, stays
+/// due. The pass ends when it is cancelled, the token is refused, or TMDB cannot be reached.
 pub fn ask(token: TmdbToken, wanted: Vec<Asked>, now: u64, cancel: Arc<AtomicBool>) -> Found {
     collect(
         &mut TmdbClient::new(token, Some(cancel.clone())),
@@ -106,13 +107,18 @@ fn collect(
     // Movie details are cached by TMDB ID. Cache the IMDb lookup as well so
     // multiple copies of the same film do not spend another lookup each.
     let mut by_imdb = HashMap::new();
+    let mut failures = Failures::default();
     for asked in wanted {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
         match series_of(client, &asked, &mut by_imdb) {
-            Ok(SeriesReply::Answered(series)) => found.movies.push((asked, series)),
+            Ok(SeriesReply::Answered(series)) => {
+                failures.clear();
+                found.movies.push((asked, series));
+            }
             Ok(SeriesReply::Conflict) | Err(TmdbError::InvalidRecord(_)) => {
+                failures.clear();
                 // Preserve the saved grouping and retry on the next pass. Other
                 // movies can still be updated even if this mapping stays wrong.
                 found.stopped =
@@ -120,7 +126,12 @@ fn collect(
             }
             Err(err) => {
                 found.stopped = Some(err.to_string());
-                break;
+                let film = asked
+                    .tmdb_id
+                    .map_or_else(|| asked.imdb_id.clone(), |id| id.to_string());
+                if !matches!(err, TmdbError::Transient(_)) || failures.add(&film) {
+                    break;
+                }
             }
         }
     }
@@ -810,15 +821,41 @@ mod tests {
 
     #[test]
     fn a_service_outage_still_stops_collection_requests_after_retries() {
-        let (base, seen) = serve(vec![("GET", "/3/movie/22", 503, "{}".into()); 3]);
+        let (base, seen) = serve(vec![("GET", "/3/movie/", 503, "{}".into()); 12]);
         let requests = vec![
             asked("a.mkv", Some(22), "tt9000010101"),
             asked("b.mkv", Some(58), "tt9000010102"),
+            asked("c.mkv", Some(59), "tt9000010103"),
+            asked("d.mkv", Some(60), "tt9000010104"),
         ];
         let found = ask_with(&mut client(&base), requests, NOW);
         assert!(found.movies.is_empty());
         assert!(found.stopped.unwrap().contains("503"));
-        assert_eq!(seen.lock().unwrap().len(), 3);
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty() && seen.iter().all(|r| !r.target.ends_with("/60")));
+    }
+
+    #[test]
+    fn a_movie_that_tmdb_fails_for_does_not_keep_the_series_from_the_others() {
+        let mut routes = vec![("GET", "/3/movie/21", 500, "{}".into()); 3];
+        routes.push(("GET", "/3/movie/22", 200, CURSE.into()));
+        let (base, _server) = serve(routes);
+        let mut library = catalog(vec![
+            ("a.mkv", movie("tt9000010100", "21", 0)),
+            ("b.mkv", movie("tt9000010101", "22", 0)),
+        ]);
+        let found = ask_with(&mut client(&base), wanted(&library, NOW), NOW);
+        assert!(
+            found
+                .stopped
+                .as_ref()
+                .is_some_and(|why| why.contains("500"))
+        );
+        assert_eq!(apply(&mut library, &found), (true, true));
+        assert_eq!(library.entries["b.mkv"].collection_tmdb_id(), "295");
+        let due = wanted(&library, NOW);
+        assert_eq!(due.len(), 1, "only the movie without an answer");
+        assert_eq!(due[0].key, "a.mkv");
     }
 
     #[test]

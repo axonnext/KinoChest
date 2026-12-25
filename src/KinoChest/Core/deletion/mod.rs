@@ -12,6 +12,7 @@
 
 pub(crate) mod recycle;
 use crate::Core::{
+    axon_store::catalog_folder_key,
     models::{
         AxonCatalogRecord, AxonDirectoryCatalog, MediaSize, episode_display_line,
         movie_display_title,
@@ -26,6 +27,7 @@ use crate::Core::{
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 /// What one Delete covers, and the question asked before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,24 +50,22 @@ pub struct DeletePlan {
     pub title: String,
     /// Its file and size, or how many episodes and their size.
     pub detail: String,
-    /// Where the files go, and that the catalog lets them go.
-    pub note: String,
 }
 
 /// What Delete on `key` covers: the video, when `key` is a record key (a movie's or an
 /// episode's) or a movie's cover key; every episode of the show in the library, when it is a
 /// series' cover key. A record key is tried first, as a folder in a library could be named like
 /// a cover key. `None` when the catalog has nothing for it.
-pub fn plan(catalog: &AxonDirectoryCatalog, key: &str, bin: &str) -> Option<DeletePlan> {
+pub fn plan(catalog: &AxonDirectoryCatalog, key: &str) -> Option<DeletePlan> {
     if let Some(record) = catalog.entries.get(key) {
-        return Some(plan_video(catalog, key, record, bin));
+        return Some(plan_video(catalog, key, record));
     }
     match cover_target(key)? {
         CoverTarget::Movie(record_key) => catalog
             .entries
             .get(record_key)
-            .map(|record| plan_video(catalog, record_key, record, bin)),
-        CoverTarget::Series(group) => plan_series(catalog, group, bin),
+            .map(|record| plan_video(catalog, record_key, record)),
+        CoverTarget::Series(group) => plan_series(catalog, group),
     }
 }
 
@@ -321,12 +321,7 @@ fn clip_tags(record: &AxonCatalogRecord, key: &str) -> Option<String> {
     Some(tags)
 }
 
-fn plan_video(
-    catalog: &AxonDirectoryCatalog,
-    key: &str,
-    record: &AxonCatalogRecord,
-    bin: &str,
-) -> DeletePlan {
+fn plan_video(catalog: &AxonDirectoryCatalog, key: &str, record: &AxonCatalogRecord) -> DeletePlan {
     let (question, title) = match record {
         AxonCatalogRecord::Movie { title, year, .. } => {
             let name = crate::Core::shelf::movie_name(title, record.raw_filename());
@@ -357,16 +352,6 @@ fn plan_video(
     let file = record.raw_filename().to_string();
     let keys = vec![key.to_string()];
     let folders = folders_taken(catalog, &keys);
-    let note = match folders.first() {
-        Some(folder) => format!(
-            "The video goes to the {bin}. The folder {} and all its contents go with it only if the folder passes the final check.",
-            folder_named(folder)
-        ),
-        None => format!(
-            "The file goes to the {bin}, where it can be restored from, and the video comes out \
-             of the catalogue."
-        ),
-    };
     DeletePlan {
         clip_tags: clip_tags(record, key),
         keys,
@@ -376,11 +361,10 @@ fn plan_video(
         name: file,
         question: question.to_string(),
         title,
-        note,
     }
 }
 
-fn plan_series(catalog: &AxonDirectoryCatalog, group: &str, bin: &str) -> Option<DeletePlan> {
+fn plan_series(catalog: &AxonDirectoryCatalog, group: &str) -> Option<DeletePlan> {
     let episodes = series_episodes(catalog, group);
     episodes.first()?;
     let (show_name, _, years) =
@@ -399,22 +383,6 @@ fn plan_series(catalog: &AxonDirectoryCatalog, group: &str, bin: &str) -> Option
     );
     let size = total.label();
     let folders = folders_taken(catalog, &keys);
-    let note = match folders.as_slice() {
-        [] if count == 1 => format!(
-            "The file goes to the {bin}, where it can be restored from, and the show comes out of the catalogue."
-        ),
-        [] => format!(
-            "Their files go to the {bin}, where they can be restored from, and the show comes out of the catalogue."
-        ),
-        [folder] => format!(
-            "The show goes to the {bin}. The folder {} and all its contents go with it only if the folder passes the final check.",
-            folder_named(folder)
-        ),
-        folders => format!(
-            "The show goes to the {bin}. Each of its {} folders goes with it, including all its contents, only if it passes the final check.",
-            folders.len()
-        ),
-    };
     Some(DeletePlan {
         clip_tags: None,
         keys,
@@ -428,8 +396,137 @@ fn plan_series(catalog: &AxonDirectoryCatalog, group: &str, bin: &str) -> Option
         } else {
             format!("All {count} episodes · {size}")
         },
-        note,
     })
+}
+
+/// What else is in the folders that go whole with a Delete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OtherFiles {
+    count: usize,
+    size: MediaSize,
+    /// There are more: the counting stopped.
+    more: bool,
+}
+
+impl OtherFiles {
+    const LIMIT: usize = 10_000;
+
+    /// Counts the files in `folders` other than the `videos` that Delete is about. A folder on a
+    /// slow drive, or a whole backup beside a video, must not hold the question up: the
+    /// counting stops at 10,000 files, and at `until`. Blocking.
+    pub(crate) fn count(
+        folders: &[PathBuf],
+        videos: impl Iterator<Item = PathBuf>,
+        until: Instant,
+    ) -> Self {
+        let mut found = Self::default();
+        if folders.is_empty() {
+            return found;
+        }
+        // Windows ignores the letter case of a name that the catalogue spells differently.
+        let videos: HashSet<PathBuf> = videos.map(|path| catalog_folder_key(&path)).collect();
+        // What cannot be read is no reason to stop here. The final check keeps such a folder.
+        let entries = folders.iter().flat_map(walkdir::WalkDir::new).flatten();
+        for entry in entries {
+            let late = Instant::now() >= until;
+            if !late
+                && (entry.file_type().is_dir()
+                    || videos.contains(&catalog_folder_key(entry.path())))
+            {
+                continue;
+            }
+            if late || found.count == Self::LIMIT {
+                found.more = true;
+                found.size.incomplete = true;
+                break;
+            }
+            found.count += 1;
+            match entry.metadata() {
+                Ok(meta) => found.size.bytes += u128::from(meta.len()),
+                Err(_) => found.size.incomplete = true,
+            }
+        }
+        found
+    }
+}
+
+/// `count` with its thousands apart: 14,000.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+impl DeletePlan {
+    /// What the question says about where the files go and what goes with them: `others`, the
+    /// other files in the folders. `drive` is what the library's drive is called when Windows
+    /// normally has no Recycle Bin for it.
+    pub(crate) fn note(&self, bin: &str, drive: Option<&str>, others: OtherFiles) -> String {
+        let what = if self.is_series { "show" } else { "video" };
+        let mut note = match drive {
+            Some(drive) => format!(
+                "This library is on {drive}, and Windows normally has no {bin} there. KinoChest deletes nothing outright: what the {bin} does not take stays where it is, and in the catalogue."
+            ),
+            None if !self.folders.is_empty() => format!("The {what} goes to the {bin}."),
+            None if self.keys.len() == 1 => format!(
+                "The file goes to the {bin}, where it can be restored from, and the {what} comes out of the catalogue."
+            ),
+            None => format!(
+                "Their files go to the {bin}, where they can be restored from, and the {what} comes out of the catalogue."
+            ),
+        };
+        let it = drive.map_or_else(|| "it".to_owned(), |_| format!("the {what}"));
+        let folders = match self.folders.as_slice() {
+            [] => return note,
+            [folder] => {
+                note.push_str(&format!(
+                    " The folder {} and all its contents go with {it} only if the folder passes the final check.",
+                    folder_named(folder)
+                ));
+                "it holds"
+            }
+            folders => {
+                note.push_str(&format!(
+                    " Each of its {} folders goes with {it}, including all its contents, only if it passes the final check.",
+                    folders.len()
+                ));
+                "they hold"
+            }
+        };
+        let videos = match (self.is_series, self.keys.len()) {
+            (false, _) => "the video",
+            (true, 1) => "the episode",
+            (true, _) => "the episodes",
+        };
+        let size = others.size.label();
+        note.push_str(&match (others.count, others.more) {
+            (0, false) => String::new(),
+            (0, true) => format!(" Besides {videos}, {folders} other files too."),
+            (1, false) => format!(" Besides {videos}, {folders} 1 other file ({size})."),
+            (n, false) => format!(
+                " Besides {videos}, {folders} {} other files ({size}).",
+                thousands(n)
+            ),
+            (n, true) => format!(
+                " Besides {videos}, {folders} more than {} other files ({size}).",
+                thousands(n)
+            ),
+        });
+        // Several folders are listed one below the other.
+        if self.folders.len() > 1 {
+            for folder in &self.folders {
+                note.push('\n');
+                note.push_str(&folder_named(folder));
+            }
+        }
+        note
+    }
 }
 
 /// Why a folder the question named stays, its videos going one by one.
@@ -600,6 +697,8 @@ pub enum FileOutcome {
     Missing,
     /// It is where it was, for this reason.
     Failed(String),
+    /// The library's drive cannot be reached any more, so the file may be in the bin or not.
+    Unknown,
 }
 
 /// What became of a folder the question named.
@@ -686,10 +785,23 @@ pub fn outcome_message(
                     sentence(reason)
                 )
             }
+            Some((_, FileOutcome::Unknown)) => format!(
+                "KinoChest could not check whether {what} went to the {bin}: the library’s drive cannot be reached. Look in the {bin}, and rescan once the drive is back."
+            ),
             None => String::new(),
         };
     }
     let total = outcomes.len();
+    let unknown = outcomes
+        .iter()
+        .filter(|(_, outcome)| *outcome == FileOutcome::Unknown)
+        .count();
+    if unknown > 0 {
+        // The drive is gone for all of them alike.
+        return format!(
+            "KinoChest could not check which of the {total} episodes of {name} went to the {bin}: the library’s drive cannot be reached. Look in the {bin}, and rescan once the drive is back."
+        );
+    }
     let moved = outcomes
         .iter()
         .filter(|(_, outcome)| *outcome == FileOutcome::Moved)
@@ -834,19 +946,19 @@ mod tests {
         {
             show_name.clear();
         }
-        let series = plan(&catalog, &key, "Recycle Bin").unwrap();
+        let series = plan(&catalog, &key).unwrap();
         assert_eq!(series.name, "Breaking Bad");
         assert_eq!(series.title, "Breaking Bad (2008 - 2013)");
-        let pilot = plan(&catalog, "BB/s1e1.mkv", "Recycle Bin").unwrap();
+        let pilot = plan(&catalog, "BB/s1e1.mkv").unwrap();
         assert_eq!(pilot.title, "Breaking Bad · Pilot · S01E01");
         for record in catalog.entries.values_mut() {
             if let AxonCatalogRecord::TvSeriesEpisode { show_name, .. } = record {
                 show_name.clear();
             }
         }
-        let series = plan(&catalog, &key, "Recycle Bin").unwrap();
+        let series = plan(&catalog, &key).unwrap();
         assert_eq!(series.name, "Breaking.Bad.S01E01.mkv");
-        let pilot = plan(&catalog, "BB/s1e1.mkv", "Recycle Bin").unwrap();
+        let pilot = plan(&catalog, "BB/s1e1.mkv").unwrap();
         assert_eq!(pilot.title, "Breaking.Bad.S01E01.mkv · Pilot · S01E01");
     }
 
@@ -864,14 +976,9 @@ mod tests {
                 .get_mut(key)
                 .unwrap()
                 .set_fingerprint(FileFingerprint::default());
-            let prompt = plan(&catalog, &series, "Recycle Bin").unwrap();
+            let prompt = plan(&catalog, &series).unwrap();
             assert_eq!(prompt.detail, format!("All 3 episodes · {total}"));
-            assert!(
-                plan(&catalog, key, "Recycle Bin")
-                    .unwrap()
-                    .detail
-                    .ends_with(" · —")
-            );
+            assert!(plan(&catalog, key).unwrap().detail.ends_with(" · —"));
         }
         let file = "Heat.1995.mkv";
         let empty = FileFingerprint {
@@ -881,7 +988,7 @@ mod tests {
         for (fp, label) in [(empty, "0 B"), (FileFingerprint::default(), "—")] {
             catalog.entries.get_mut(file).unwrap().set_fingerprint(fp);
             assert_eq!(
-                plan(&catalog, file, "Recycle Bin").unwrap().detail,
+                plan(&catalog, file).unwrap().detail,
                 format!("{file} · {label}")
             );
         }
@@ -890,27 +997,34 @@ mod tests {
     #[test]
     fn a_video_or_a_whole_show_is_asked_about_first() {
         let catalog = library();
-        let heat = plan(&catalog, "Heat.1995.mkv", "Recycle Bin").unwrap();
+        let heat = plan(&catalog, "Heat.1995.mkv").unwrap();
         assert_eq!(heat.keys, vec!["Heat.1995.mkv"]);
         assert!(!heat.is_series);
         assert_eq!(heat.question, "Delete this movie?");
         assert_eq!(heat.title, "Heat (1995)");
         assert_eq!(heat.detail, "Heat.1995.mkv · 1.50 GB");
         assert_eq!(heat.name, "Heat.1995.mkv");
-        assert!(heat.note.starts_with("The file goes to the Recycle Bin"));
+        assert_eq!(
+            heat.note("Recycle Bin", None, OtherFiles::default()),
+            "The file goes to the Recycle Bin, where it can be restored from, and the video comes out of the catalogue."
+        );
         // A movie's cover asks the same.
         assert_eq!(
-            plan(&catalog, &movie_cover_key("Heat.1995.mkv"), "Recycle Bin"),
+            plan(&catalog, &movie_cover_key("Heat.1995.mkv")),
             Some(heat)
         );
 
-        let pilot = plan(&catalog, "BB/s1e1.mkv", "Trash").unwrap();
+        let pilot = plan(&catalog, "BB/s1e1.mkv").unwrap();
         assert_eq!(pilot.question, "Delete this episode?");
         assert_eq!(pilot.title, "Breaking Bad · Pilot · S01E01");
-        assert!(pilot.note.starts_with("The file goes to the Trash"));
+        assert!(
+            pilot
+                .note("Trash", None, OtherFiles::default())
+                .starts_with("The file goes to the Trash")
+        );
 
         // A show: every episode, in season and episode order, the show's name for messages.
-        let show = plan(&catalog, &series_cover_key("id:tt0903747"), "Recycle Bin").unwrap();
+        let show = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
         assert!(show.is_series);
         assert_eq!(show.keys, vec!["BB/s1e1.mkv", "BB/s1e2.mkv", "BB/s2e1.mkv"]);
         assert_eq!(show.question, "Delete this show?");
@@ -919,27 +1033,148 @@ mod tests {
         assert_eq!(show.name, "Breaking Bad");
         assert_eq!(show.folders, vec!["BB"], "its folder holds nothing else");
         assert_eq!(
-            show.note,
+            show.note("Recycle Bin", None, OtherFiles::default()),
             "The show goes to the Recycle Bin. The folder BB and all its contents go with it only if the folder passes the final check."
         );
         // One episode, whose folder holds the others: the file alone.
         assert!(pilot.folders.is_empty());
         // A movie right in the library's folder: the file alone.
-        let heat = plan(&catalog, "Heat.1995.mkv", "Recycle Bin").unwrap();
+        let heat = plan(&catalog, "Heat.1995.mkv").unwrap();
         assert!(heat.folders.is_empty());
 
         // Nothing to delete: no question.
-        assert_eq!(plan(&catalog, "gone.mkv", "Recycle Bin"), None);
+        assert_eq!(plan(&catalog, "gone.mkv"), None);
+        assert_eq!(plan(&catalog, &series_cover_key("id:tt0000000")), None);
+    }
+
+    #[test]
+    fn the_question_tells_what_else_is_in_the_folder() {
+        let root = std::env::temp_dir().join(format!("kinochest-others-{}", std::process::id()));
+        let folder = root.join("Backup");
+        std::fs::create_dir_all(folder.join("Papers/2024")).unwrap();
+        std::fs::write(folder.join("holiday.mp4"), vec![0; 5000]).unwrap();
+        let mut catalog = library();
+        catalog.entries.insert(
+            "Backup/holiday.mp4".to_string(),
+            movie("Holiday", "holiday.mp4", 5000),
+        );
+        let plan = plan(&catalog, "Backup/holiday.mp4").unwrap();
+        assert_eq!(plan.folders, ["Backup"]);
+        let count = |until| {
+            OtherFiles::count(
+                std::slice::from_ref(&folder),
+                [folder.join("holiday.mp4")].into_iter(),
+                until,
+            )
+        };
+        let soon = || Instant::now() + std::time::Duration::from_secs(60);
+        let first = "The video goes to the Recycle Bin. The folder Backup and all its contents go with it only if the folder passes the final check.";
+        // Nothing else in it: nothing to say.
+        assert_eq!(count(soon()), OtherFiles::default());
+        assert_eq!(plan.note("Recycle Bin", None, count(soon())), first);
+        for (n, name) in ["a.txt", "Papers/b.txt", "Papers/2024/c.txt"]
+            .iter()
+            .enumerate()
+        {
+            std::fs::write(folder.join(name), vec![0; 1024]).unwrap();
+            let files = if n == 0 {
+                "1 other file (1 KB)".to_owned()
+            } else {
+                format!("{} other files ({} KB)", n + 1, n + 1)
+            };
+            assert_eq!(
+                plan.note("Recycle Bin", None, count(soon())),
+                format!("{first} Besides the video, it holds {files}.")
+            );
+        }
+        // On a slow drive the question does not wait.
+        let late = count(Instant::now());
+        assert!(late.more && late.count == 0);
+        assert!(
+            plan.note("Recycle Bin", None, late)
+                .ends_with("Besides the video, it holds other files too.")
+        );
+        let many = OtherFiles {
+            count: OtherFiles::LIMIT,
+            size: MediaSize {
+                bytes: 80 << 30,
+                incomplete: true,
+            },
+            more: true,
+        };
+        assert!(
+            plan.note("Recycle Bin", None, many)
+                .ends_with("it holds more than 10,000 other files (≥ 80.00 GB).")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        for (n, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (14_000, "14,000"),
+            (1_234_567, "1,234,567"),
+        ] {
+            assert_eq!(thousands(n), text);
+        }
+    }
+
+    #[test]
+    fn a_drive_without_a_recycle_bin_is_not_promised_one() {
+        let mut catalog = library();
+        catalog.entries.insert(
+            "Arrival (2016)/Arrival.2016.mkv".to_string(),
+            movie("Arrival", "Arrival.2016.mkv", GB),
+        );
+        for key in [
+            "Heat.1995.mkv".to_owned(),
+            "Arrival (2016)/Arrival.2016.mkv".to_owned(),
+            series_cover_key("id:tt0903747"),
+        ] {
+            let plan = plan(&catalog, &key).unwrap();
+            let note = plan.note(
+                "Recycle Bin",
+                Some("a network drive"),
+                OtherFiles::default(),
+            );
+            assert!(
+                note.starts_with(
+                    "This library is on a network drive, and Windows normally has no Recycle Bin there. KinoChest deletes nothing outright: what the Recycle Bin does not take stays where it is, and in the catalogue."
+                ),
+                "{note}"
+            );
+            assert!(!note.contains("where it can be restored from"));
+            assert!(!note.contains("goes to the Recycle Bin"));
+            assert_eq!(note.contains("The folder"), !plan.folders.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_drive_that_went_away_leaves_the_answer_open() {
+        let catalog = library();
+        let gone = |plan: &DeletePlan| {
+            let outcomes: Vec<_> = plan
+                .keys
+                .iter()
+                .map(|key| (PathBuf::from(key), FileOutcome::Unknown))
+                .collect();
+            outcome_message(plan, &outcomes, &[], "Recycle Bin")
+        };
+        let heat = plan(&catalog, "Heat.1995.mkv").unwrap();
         assert_eq!(
-            plan(&catalog, &series_cover_key("id:tt0000000"), "Recycle Bin"),
-            None
+            gone(&heat),
+            "KinoChest could not check whether Heat.1995.mkv went to the Recycle Bin: the library’s drive cannot be reached. Look in the Recycle Bin, and rescan once the drive is back."
+        );
+        let show = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
+        assert_eq!(
+            gone(&show),
+            "KinoChest could not check which of the 3 episodes of Breaking Bad went to the Recycle Bin: the library’s drive cannot be reached. Look in the Recycle Bin, and rescan once the drive is back."
         );
     }
 
     #[test]
     fn what_is_said_once_it_is_done() {
         let catalog = library();
-        let heat = plan(&catalog, "Heat.1995.mkv", "Recycle Bin").unwrap();
+        let heat = plan(&catalog, "Heat.1995.mkv").unwrap();
         let path = PathBuf::from("/lib/Heat.1995.mkv");
         let one = |outcome: FileOutcome| {
             outcome_message(&heat, &[(path.clone(), outcome)], &[], "Recycle Bin")
@@ -957,7 +1192,7 @@ mod tests {
             "Could not move Heat.1995.mkv to the Recycle Bin: access is denied."
         );
 
-        let show = plan(&catalog, &series_cover_key("id:tt0903747"), "Trash").unwrap();
+        let show = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
         let three = |outcomes: [FileOutcome; 3]| {
             let outcomes: Vec<(PathBuf, FileOutcome)> = outcomes
                 .into_iter()
@@ -996,7 +1231,7 @@ mod tests {
             "Arrival (2016)/Arrival.2016.mkv".to_string(),
             movie("Arrival", "Arrival.2016.mkv", GB),
         );
-        let arrival = plan(&catalog, "Arrival (2016)/Arrival.2016.mkv", "Recycle Bin").unwrap();
+        let arrival = plan(&catalog, "Arrival (2016)/Arrival.2016.mkv").unwrap();
         let file = [(
             PathBuf::from("/lib/Arrival (2016)/Arrival.2016.mkv"),
             FileOutcome::Moved,
@@ -1004,7 +1239,7 @@ mod tests {
         let folder = |outcome| [("Arrival (2016)".to_string(), outcome)];
         assert!(
             arrival
-                .note
+                .note("Recycle Bin", None, OtherFiles::default())
                 .contains("only if the folder passes the final check")
         );
         let kept = folder(FolderOutcome::Kept(KeptBecause::UnfinishedDownload));
@@ -1031,7 +1266,7 @@ mod tests {
              holds another video."
         );
 
-        let show = plan(&catalog, &series_cover_key("id:tt0903747"), "Trash").unwrap();
+        let show = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
         let three: Vec<(PathBuf, FileOutcome)> = (0..3)
             .map(|_| (PathBuf::from("/lib/BB/x.mkv"), FileOutcome::Moved))
             .collect();
@@ -1218,7 +1453,7 @@ mod tests {
             }
         }
         expected_folders.reverse();
-        let preview = plan(&catalog, &series_cover_key("id:tt0903747"), "Trash").unwrap();
+        let preview = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
         assert_eq!(preview.keys, keys);
         assert_eq!(preview.folders, expected_folders);
         let measured = crate::Core::models::format_file_size((count - 1) as u128);
@@ -1232,7 +1467,7 @@ mod tests {
             movie("New", "new.mkv", 1),
         );
         expected_folders.pop();
-        let revised = plan(&catalog, &series_cover_key("id:tt0903747"), "Trash").unwrap();
+        let revised = plan(&catalog, &series_cover_key("id:tt0903747")).unwrap();
         assert_ne!(preview, revised);
         assert_eq!(revised.folders, expected_folders);
     }
@@ -1269,7 +1504,7 @@ mod tests {
         let FolderDecision::Kept(reason) = targets.folders[0] else {
             panic!("the folder must be preserved");
         };
-        let heat = plan(&library(), "Heat.1995.mkv", "Recycle Bin").unwrap();
+        let heat = plan(&library(), "Heat.1995.mkv").unwrap();
         let message = outcome_message(
             &heat,
             &[(file, FileOutcome::Moved)],
@@ -1306,7 +1541,7 @@ mod tests {
             }
             let mut catalog = AxonDirectoryCatalog::default();
             catalog.entries.insert(key.clone(), record);
-            let plan = plan(&catalog, &key, "Recycle Bin").unwrap();
+            let plan = plan(&catalog, &key).unwrap();
             for (tag, agrees) in [
                 ("imdb-tt0113277", true),
                 ("imdb-tt0113278", false),
@@ -1379,7 +1614,7 @@ mod tests {
             }
             let mut catalog = AxonDirectoryCatalog::default();
             catalog.entries.insert(key.into(), entry);
-            let decision = plan(&catalog, key, "Recycle Bin").unwrap().bin_targets(
+            let decision = plan(&catalog, key).unwrap().bin_targets(
                 &root,
                 std::slice::from_ref(&folder),
                 std::slice::from_ref(&feature),
@@ -1425,7 +1660,7 @@ mod tests {
             let mut entry = movie("Heat", "Heat.mkv", 5);
             entry.set_manual_match(true);
             catalog.entries.insert(key.clone(), entry);
-            let plan = plan(&catalog, &key, "Recycle Bin").unwrap();
+            let plan = plan(&catalog, &key).unwrap();
             let targets = plan.bin_targets(
                 &root,
                 &[root.join(&plan.folders[0])],
@@ -1452,12 +1687,12 @@ mod tests {
     fn changing_only_a_provider_id_invalidates_delete_confirmation() {
         let mut catalog = library();
         let key = "Heat.1995.mkv";
-        let original = plan(&catalog, key, "Recycle Bin").unwrap();
+        let original = plan(&catalog, key).unwrap();
         let AxonCatalogRecord::Movie { tmdb_id, .. } = catalog.entries.get_mut(key).unwrap() else {
             panic!("expected a movie");
         };
         *tmdb_id = "51".into();
-        let revised = plan(&catalog, key, "Recycle Bin").unwrap();
+        let revised = plan(&catalog, key).unwrap();
         assert_eq!(original.title, revised.title);
         assert_eq!(original.keys, revised.keys);
         assert_ne!(original, revised);
@@ -1602,7 +1837,7 @@ mod tests {
         catalog
             .entries
             .insert(key.to_owned(), movie("Film", "Film.mkv", 42));
-        let selected = plan(&catalog, key, "Recycle Bin").unwrap();
+        let selected = plan(&catalog, key).unwrap();
         let folders = [("Films".into(), FolderOutcome::Kept(KeptBecause::Library))];
         for (outcome, expected) in [
             (FileOutcome::Failed("busy".into()), "busy."),

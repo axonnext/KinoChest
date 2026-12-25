@@ -32,10 +32,10 @@ use crate::Core::{
 use document::document_options;
 use document::{FormattedLibrary, LIVE_COMMENT, read_whole_document};
 pub(crate) use document::{LibraryDocument, library_text, read_document, verify_save};
+#[cfg(windows)]
+pub(crate) use files::move_file;
 #[cfg(test)]
 pub(crate) use files::verbatim;
-#[cfg(windows)]
-pub(crate) use files::wide_path;
 pub(crate) use files::{NO_DOCUMENT, verify_bytes};
 use files::{Stamp, read_text, replace_file, stamp_of, temp_owner, unreadable, unsaveable};
 use serde::Deserialize;

@@ -6,8 +6,8 @@
 use crate::Core::{
     axon_store::{self, catalog_folder_key},
     catalogue::{
-        LibraryDocument, RECORD_BATCH, library_text, read_document as read_library, verify_bytes,
-        verify_save,
+        CATALOGUE_FOLDER, LibraryDocument, RECORD_BATCH, library_text,
+        read_document as read_library, verify_bytes, verify_save,
     },
     imdb_data, media_identity,
     models::{AxonCatalogRecord, AxonDirectoryCatalog, library_path, valid_library_key},
@@ -15,7 +15,7 @@ use crate::Core::{
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -30,22 +30,74 @@ const EXPORT_COMMENT: [&str; 4] = [
     "videos whose files are still the same.",
 ];
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransferCounts {
+    pub movies: usize,
+    pub episodes: usize,
+    pub watched: usize,
+}
+
+impl TransferCounts {
+    fn include(&mut self, record: &AxonCatalogRecord) {
+        match record {
+            AxonCatalogRecord::Movie { .. } => self.movies += 1,
+            AxonCatalogRecord::TvSeriesEpisode { .. } => self.episodes += 1,
+        }
+        self.watched += usize::from(record.is_watched());
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ExportReport {
+    pub counts: TransferCounts,
+    pub unverified: usize,
+    pub unverified_watched: usize,
+}
+impl ExportReport {
+    // This warning is limited to a known gap in the saved timestamp.
+    // Availability of the original file is checked only at import.
+    fn check_timestamp(&mut self, record: &AxonCatalogRecord) {
+        if !eligible(record) {
+            self.unverified += 1;
+            self.unverified_watched += usize::from(record.is_watched());
+        }
+    }
+}
+
+pub(crate) fn import_skips(
+    skipped: usize,
+    absent: usize,
+    conflicts: usize,
+    watched: usize,
+) -> String {
+    let reasons = skipped_summary(skipped, absent, conflicts);
+    match watched {
+        0 => reasons,
+        1 => format!("1 saved watched mark skipped. {reasons}"),
+        n => format!("{n} saved watched marks skipped. {reasons}"),
+    }
+}
+
 // Ordered record comparison alone cannot detect invalid keys or two different
 // spellings of the same Windows path. Check those first, releasing the index
 // before allocating the document.
-fn check_export_keys(catalog: &AxonDirectoryCatalog) -> Result<(), String> {
+fn check_export_keys(catalog: &AxonDirectoryCatalog) -> Result<ExportReport, String> {
+    let mut report = ExportReport::default();
     let mut seen = HashSet::new();
     parallel::try_project(
-        catalog.entries.keys(),
+        catalog.entries.iter(),
         128,
-        |file| {
+        |(file, record)| {
             (
                 file,
+                record,
                 valid_library_key(file).then(|| catalog_folder_key(Path::new(file))),
             )
         },
-        |(file, path)| {
+        |(file, record, path)| {
             if path.is_some_and(|path| seen.insert(path)) {
+                report.counts.include(record);
+                report.check_timestamp(record);
                 Ok(())
             } else {
                 Err(format!(
@@ -53,11 +105,15 @@ fn check_export_keys(catalog: &AxonDirectoryCatalog) -> Result<(), String> {
                 ))
             }
         },
-    )
+    )?;
+    Ok(report)
 }
 
-fn write_document(file: &mut File, catalog: &AxonDirectoryCatalog) -> io::Result<String> {
-    check_export_keys(catalog).map_err(io::Error::other)?;
+fn write_document(
+    file: &mut File,
+    catalog: &AxonDirectoryCatalog,
+) -> io::Result<(String, ExportReport)> {
+    let report = check_export_keys(catalog).map_err(io::Error::other)?;
     let text = library_text(
         &catalog.library_root,
         &catalog.root_identity,
@@ -81,7 +137,7 @@ fn write_document(file: &mut File, catalog: &AxonDirectoryCatalog) -> io::Result
     .map_err(io::Error::other)?;
     file.write_all(text.as_bytes())?;
     file.flush()?;
-    Ok(text)
+    Ok((text, report))
 }
 
 /// The export must be of this library, on the same drive.
@@ -94,7 +150,7 @@ fn check_library(
         || path.contains('\0')
         || catalog_folder_key(Path::new(path))
             != catalog_folder_key(Path::new(&catalog.library_root))
-        || root_identity != catalog.root_identity
+        || !media_identity::same_root(root_identity, &catalog.root_identity)
     {
         return Err("This export belongs to a different library or drive.".into());
     }
@@ -191,15 +247,7 @@ impl Revision {
     /// Bind the stream to the object we verified. Checking only the name at
     /// the end would miss a temporary substitution followed by restoration.
     fn open_document(&self, path: &Path) -> io::Result<File> {
-        let options = &mut media_identity::read_options();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // Allow readers and renames. Block in-place writes until the
-            // last check, including edits which restore the last-write time.
-            options.share_mode(0x1 | 0x4);
-        }
-        let file = options.open(path)?;
+        let file = open_export(path)?;
         if Self::from_file(&file)? != *self {
             return Err(io::Error::other(
                 "The selected export changed before it could be read.",
@@ -218,9 +266,21 @@ impl Revision {
             crate::Core::models::FileFingerprint::from_metadata(revision.len, revision.modified);
         let expected = record.fingerprint();
         (fingerprint == expected.content_stamp()
-            && expected.object.is_none_or(|key| key == revision.object))
+            && !media_identity::is_another_file(&target, &file, expected.object))
         .then_some((target, revision))
     }
+}
+
+/// Opens an export for reading. Windows allows other readers and renames meanwhile, but blocks
+/// in-place writes, including edits which restore the last-write time.
+fn open_export(path: &Path) -> io::Result<File> {
+    let options = &mut media_identity::read_options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0x1 | 0x4);
+    }
+    options.open(path)
 }
 
 struct Stage {
@@ -233,6 +293,34 @@ impl Stage {
         fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
             && media_identity::object_id(&self.path).is_ok_and(|id| id == self.id)
     }
+
+    /// Gives the export its final name, once the handle that wrote it is closed. The file is read
+    /// back before and after. Only what it holds counts: its number can change with its name,
+    /// and its time is settled when the last handle that wrote to it closes. Never remove a
+    /// disputed destination.
+    fn publish_verified(
+        &self,
+        path: &Path,
+        text: &[u8],
+        install: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // No other program can write to the file from here until it has its name.
+        let held = open_export(&self.path)?;
+        verify_bytes(&held, text)
+            .map_err(|_| io::Error::other("The exported catalogue failed verification."))?;
+        install(&self.path, path)?;
+        drop(held);
+        if !fs::symlink_metadata(path)?.is_file()
+            || open_export(path)
+                .and_then(|saved| verify_bytes(saved, text))
+                .is_err()
+        {
+            return Err(io::Error::other(
+                "The saved file changed during export. Verify it before using it as a backup.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Stage {
@@ -243,6 +331,7 @@ impl Drop for Stage {
     }
 }
 
+/// Reserves a temporary file beside `path`, and opens it for writing.
 fn stage(path: &Path) -> io::Result<(Stage, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
@@ -250,7 +339,7 @@ fn stage(path: &Path) -> io::Result<(Stage, File)> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // Verify through our own writable handle. Exclude other writers.
+        // Exclude other writers.
         options.share_mode(0x1 | 0x4);
     }
     #[cfg(unix)]
@@ -285,19 +374,7 @@ pub(crate) fn publish(tmp: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn publish(tmp: &Path, path: &Path) -> io::Result<()> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    }
-    // A long path goes verbatim, as the standard library passes it to Windows.
-    let from = crate::Core::catalogue::wide_path(tmp)?;
-    let to = crate::Core::catalogue::wide_path(path)?;
-    // SAFETY: Both UTF-16 buffers are NUL-terminated and live throughout the
-    // call. MOVEFILE_WRITE_THROUGH only; REPLACE_EXISTING is deliberately off.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    crate::Core::catalogue::move_file(tmp, path, false)
 }
 
 fn check_extension(path: &Path) -> Result<(), String> {
@@ -317,9 +394,15 @@ fn same_settings_folder(parent: &Path, app: &Path) -> io::Result<bool> {
         || media_identity::object_key(parent)? == media_identity::object_key(app)?)
 }
 
-/// Resolve the parent once so a directory link changing during a long export
-/// cannot redirect the staged file, the final destination or cleanup.
 fn destination(path: &Path) -> Result<PathBuf, String> {
+    let app = axon_store::app_dir().and_then(|dir| dir.canonicalize());
+    allowed_destination(path, app)
+}
+
+/// Resolve the parent once so a directory link changing during a long export
+/// cannot redirect the staged file, the final destination or cleanup. `app` is the
+/// folder with KinoChest's settings and its `data` folder.
+fn allowed_destination(path: &Path, app: io::Result<PathBuf>) -> Result<PathBuf, String> {
     check_extension(path)?;
     let Some(name) = path.file_name().filter(|name| {
         path.as_os_str()
@@ -338,12 +421,20 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
         .unwrap_or(Path::new("."))
         .canonicalize()
         .map_err(|err| format!("Cannot open the selected export folder. {err}"))?;
+    // Every document in there counts as a library, whatever its name. A folder that cannot be
+    // told apart is on another drive than KinoChest's own files.
+    if let Ok(app) = &app
+        && same_settings_folder(&parent, &app.join("data").join(CATALOGUE_FOLDER)).unwrap_or(false)
+    {
+        return Err(
+            "KinoChest keeps its libraries in that folder. Choose a different folder for the export.".into(),
+        );
+    }
     if [axon_store::CONFIG_AXN2_FILE, axon_store::KEYS_AXN2_FILE]
         .iter()
         .any(|reserved| name.eq_ignore_ascii_case(reserved))
     {
-        let reserved = axon_store::app_dir()
-            .and_then(|dir| dir.canonicalize())
+        let reserved = app
             .and_then(|app| {
                 let data = app.join("data");
                 Ok(same_settings_folder(&parent, &app)?
@@ -363,10 +454,19 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
 /// Size alone cannot identify a video.
 fn eligible(record: &AxonCatalogRecord) -> bool {
     let fp = record.fingerprint();
-    fp.modified_unix_secs != 0 && fp.modified_subsec_nanos < 1_000_000_000
+    // The document stores unsigned seconds. Some values cannot be produced
+    // by any local file and would otherwise count as restorable on export.
+    fp.modified_unix_secs != 0
+        && fp.modified_subsec_nanos < 1_000_000_000
+        && std::time::UNIX_EPOCH
+            .checked_add(std::time::Duration::new(
+                fp.modified_unix_secs,
+                fp.modified_subsec_nanos,
+            ))
+            .is_some()
 }
 
-pub(crate) fn export(path: &Path, catalog: &AxonDirectoryCatalog) -> Result<(), String> {
+pub(crate) fn export(path: &Path, catalog: &AxonDirectoryCatalog) -> Result<ExportReport, String> {
     let destination = destination(path)?;
     let path = destination.as_path();
     if catalog.root_identity.is_empty() {
@@ -393,22 +493,12 @@ pub(crate) fn export(path: &Path, catalog: &AxonDirectoryCatalog) -> Result<(), 
     #[cfg(unix)]
     let parent = File::open(path.parent().unwrap_or(Path::new("."))).map_err(failed)?;
     let (staged, mut file) = stage(path).map_err(failed)?;
-    let text = write_document(&mut file, catalog).map_err(failed)?;
+    let (text, report) = write_document(&mut file, catalog).map_err(failed)?;
     file.sync_all().map_err(failed)?;
-    let mismatch = || "The exported catalogue failed verification.".to_string();
-    if !staged.owns_path() {
-        return Err(mismatch());
-    }
-    // Read the exact file we just wrote. Opening its name again could
-    // verify the wrong file if another process moved the staging path.
-    let revision = Revision::from_file(&file).map_err(failed)?;
-    file.rewind().map_err(failed)?;
-    verify_bytes(&file, text.as_bytes()).map_err(|_| mismatch())?;
-    if !staged.owns_path() || !revision.unchanged(&staged.path) {
-        return Err(mismatch());
-    }
     drop(file);
-    publish(&staged.path, path).map_err(failed)?;
+    staged
+        .publish_verified(path, text.as_bytes(), publish)
+        .map_err(failed)?;
     drop(staged);
     #[cfg(unix)]
     parent.sync_all().map_err(|e| {
@@ -416,13 +506,46 @@ pub(crate) fn export(path: &Path, catalog: &AxonDirectoryCatalog) -> Result<(), 
             "The export was created, but the folder could not be synced. Verify the file before disconnecting the drive. {e}"
         )
     })?;
-    Ok(())
+    Ok(report)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Imported {
+    pub counts: TransferCounts,
     pub matched: BTreeMap<String, AxonCatalogRecord>,
+    pub direct_matches: usize,
     pub skipped: usize,
+    pub skipped_watched: usize,
+    pub absent: usize,
+    pub conflicts: usize,
+    pub added: usize,
+    pub cleared: usize,
+}
+
+/// Show the first reason each row was excluded. Do not expose private paths.
+pub(crate) fn skipped_summary(skipped: usize, absent: usize, conflicts: usize) -> String {
+    let unverified = skipped - absent - conflicts;
+    if conflicts == 0 {
+        return match (absent, unverified) {
+            (0, 0) => "0 skipped.".to_owned(),
+            (0, n) => format!("{n} skipped (unverified)."),
+            (n, 0) => format!("{n} skipped (not in library)."),
+            (a, u) => format!("{skipped} skipped ({a} not in library, {u} unverified)."),
+        };
+    }
+    let mut reasons = Vec::new();
+    if absent > 0 {
+        reasons.push(format!("{absent} not in library"));
+    }
+    reasons.push(if conflicts == 1 {
+        "1 path conflict".to_owned()
+    } else {
+        format!("{conflicts} path conflicts")
+    });
+    if unverified > 0 {
+        reasons.push(format!("{unverified} unverified"));
+    }
+    format!("{skipped} skipped ({}).", reasons.join(", "))
 }
 
 /// A provider's title ID is authoritative. Retain other provider links,
@@ -538,6 +661,177 @@ fn read_candidates<T: Sync, U: Send>(
         .filter_map(|(row, result)| result.map(|value| (row, value)))
 }
 
+/// Restore a series choice against the groups that will exist after import.
+/// The snapshot includes hidden episodes. A shared display card alone
+/// does not authorise writing a genre to another episode.
+fn restore_series_shelves(
+    current: &AxonDirectoryCatalog,
+    exported: &HashSet<&str>,
+    pace: &mut parallel::Pace,
+    matched: &mut BTreeMap<String, AxonCatalogRecord>,
+) {
+    if !matched.values().any(|row| row.episode_numbers().is_some()) {
+        return;
+    }
+    let root = Path::new(&current.library_root);
+    let rows = current
+        .entries
+        .iter()
+        .map(|(key, live)| matched.get(key).unwrap_or(live));
+    let links = crate::Core::models::SeriesLinks::build(rows, root);
+    // The same dated/undated local pair shares a manual override on
+    // rescan. Restore Automatic across that pair as well, without ever
+    // following a display-only link from a local file to a provider.
+    let paired: BTreeMap<_, _> = links.local_year_pairs().collect();
+    let genre_key = |row: &AxonCatalogRecord| -> Option<String> {
+        // A series page can be the only saved IMDb identifier. A provider
+        // cross-reference or a common cover alone is insufficient evidence.
+        if let Some(id) = crate::Core::scanner::series_identity(row)? {
+            return Some(format!("id:tt{id}"));
+        }
+        let group = row.series_group_key()?;
+        Some(
+            paired
+                .get(group.as_str())
+                .map_or(group, |dated| (*dated).to_owned()),
+        )
+    };
+    let mut choices = BTreeMap::new();
+    for (key, row) in matched.iter() {
+        let (Some(group), Some((season, episode))) = (genre_key(row), row.episode_numbers()) else {
+            continue;
+        };
+        // Extras retain their own imported data and receive series-wide
+        // choices below. Even an earlier trailer cannot choose the shelf
+        // for regular episodes or undo a reset to Automatic.
+        if crate::Core::shelf::series_extra(key) {
+            continue;
+        }
+        // Older backups can contain conflicting choices. As in the series
+        // panel, prefer the first explicit choice in episode order. An all-
+        // automatic backup restores Automatic across the series.
+        let genre = row.shelf_genre().trim();
+        let rank = (
+            genre.is_empty(),
+            crate::Core::shelf::episode_order(season, episode),
+        );
+        let choice = choices
+            .entry(group)
+            .or_insert_with(|| (rank, genre.to_owned()));
+        if rank < choice.0 {
+            *choice = (rank, genre.to_owned());
+        }
+    }
+    if choices.is_empty() {
+        return;
+    }
+    let mut pending = Vec::new();
+    for (key, live) in &current.entries {
+        let row = matched.get(key).unwrap_or(live);
+        let Some((_, genre)) = genre_key(row).and_then(|group| choices.get(&group)) else {
+            continue;
+        };
+        if row.shelf_genre() == genre.as_str() {
+            continue;
+        }
+        if let Some(restored) = matched.get_mut(key) {
+            restored.set_shelf_genre(genre.clone());
+        } else if eligible(live) && !exported.contains(key.as_str()) {
+            // Only a new sibling may inherit the genre. Never reopen an export
+            // row rejected during verification, even if its file has returned.
+            pending.push((key, live, genre));
+        }
+    }
+
+    // Recheck each candidate after its neighbours. Hold only borrowed
+    // records between batches. Never copy watched marks or provider data.
+    for window in pending.chunks(RECORD_BATCH) {
+        let revisions = read_candidates(pace, window.to_vec(), |&(key, live, _)| {
+            Revision::video(root, key, live)
+        })
+        .collect();
+        let verified = read_candidates(pace, revisions, |&((key, live, _), ref prior)| {
+            (Revision::video(root, key, live).as_ref() == Some(prior)).then_some(())
+        });
+        for (((key, live, genre), _), ()) in verified {
+            let mut sibling = live.clone();
+            sibling.set_shelf_genre(genre.clone());
+            matched.insert(key.clone(), sibling);
+        }
+    }
+}
+
+/// A shortened backup may keep a basename in either field. Resolve that
+/// name only within the video's folder. A filename that contains a folder
+/// is instead an explicit path, just like the saved file_path field.
+/// Use these strings for conflict detection only, never to open a file.
+fn sibling_conflict(
+    key: &str,
+    record: &AxonCatalogRecord,
+    root_key: &Path,
+    conflicts: impl Fn(&Path) -> bool,
+) -> bool {
+    use std::path::Component;
+    let key = Path::new(key);
+    let own = key.file_name();
+    let basename_conflict = |path: &Path, filename: bool| {
+        let mut parts = path.components().filter(|part| *part != Component::CurDir);
+        match (parts.next(), parts.next()) {
+            (None, _) => false,
+            (Some(Component::Normal(name)), None) => {
+                Some(name) != own && conflicts(&catalog_folder_key(&key.with_file_name(name)))
+            }
+            // The caller has already checked the full file_path against
+            // the library. A path in raw_filename needs the same check.
+            _ => {
+                filename
+                    && embedded_video_key(path, root_key)
+                        .is_none_or(|relative| conflicts(&relative))
+            }
+        }
+    };
+    basename_conflict(Path::new(record.raw_filename()), true)
+        || basename_conflict(Path::new(record.file_path()), false)
+}
+
+/// Treat the embedded filename only as evidence of a conflicting key.
+/// Never open it. A parent step could cross a link, so skip ambiguous rows
+/// instead of resolving it against either the library or the working folder.
+fn embedded_video_key(path: &Path, root_key: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    #[cfg(windows)]
+    let path = &catalog_folder_key(path);
+    let path = path.strip_prefix(".").unwrap_or(path);
+    let root_key = root_key.strip_prefix(".").unwrap_or(root_key);
+    let relative = path.strip_prefix(root_key).unwrap_or(path);
+    // Path components fold repeated separators and interior dots.
+    let mut key = PathBuf::with_capacity(relative.as_os_str().len());
+    for part in relative.components() {
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir => return None,
+            _ => key.push(part),
+        }
+    }
+    Some(key)
+}
+
+/// A confirmation may stay open while the backup, drive or individual videos
+/// change. Verify again on the worker and compare the entire proposed edit,
+/// including the exact keys. Equal totals alone cannot authorise a different edit.
+pub(crate) fn recheck_import(
+    path: &Path,
+    current: &AxonDirectoryCatalog,
+    approved: Imported,
+) -> Result<Imported, String> {
+    let checked = import(path, current)?;
+    if checked != approved {
+        return Err("The proposed import changed during confirmation. Nothing was applied. Select the backup again.".into());
+    }
+    Ok(checked)
+}
+
 /// Return just the verified matches. Neither partial reads nor an error in the
 /// last record can change the live library.
 pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Imported, String> {
@@ -587,15 +881,19 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
         ready: bool,
     }
     let mut candidates = Vec::new();
+    // Before version 1.1.0, exports from a FAT32 or exFAT drive had file numbers that do not
+    // last there (see `media_identity`). Size and time decide about such a backup.
+    let without_numbers = media_identity::numbers_change(root);
     let root_key = catalog_folder_key(root);
     // A row missing from today's scan can still identify a different
     // video in the backup. Keep its key even if it occurs after a match.
     let mut export_only = HashSet::new();
+    let mut exported = HashSet::new();
     // The first pass borrows live records from one immutable snapshot. Keep
     // the revision of each readable file to compare again after the last row.
     enum Probe<'a> {
         Missing(PathBuf),
-        Skip,
+        Skip(&'a String),
         Selected(&'a String, &'a AxonCatalogRecord),
     }
     let probe = |(file, imported): &(String, AxonCatalogRecord)| {
@@ -614,11 +912,15 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
         // export. Require a complete timestamp on both sides before using
         // the scanner's rule, which also accepts an unknown stored stamp.
         // Revision::video verifies the current number on both disk reads.
+        let mut saved = *imported.fingerprint();
+        if without_numbers {
+            saved = saved.content_stamp();
+        }
         if !eligible(live)
             || !eligible(imported)
-            || !crate::Core::scanner::cached_file(*imported.fingerprint(), *live.fingerprint())
+            || !crate::Core::scanner::cached_file(saved, *live.fingerprint())
         {
-            return Probe::Skip;
+            return Probe::Skip(key);
         }
         Probe::Selected(key, live)
     };
@@ -628,18 +930,26 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
         crate::Core::resources::io_limit(root)
     };
     let mut pace = parallel::Pace::for_batches(workers);
+    let mut saved_watched = 0usize;
     let total = read_batches(&file, current, |rows| {
         let probes = parallel::map(&rows, probe);
         let pending = rows
             .into_iter()
             .zip(probes)
+            .inspect(|((_, record), _)| saved_watched += usize::from(record.is_watched()))
             .filter_map(|((file, record), probe)| match probe {
                 Probe::Missing(path) => {
                     export_only.insert(path);
                     None
                 }
-                Probe::Selected(key, live) => Some((file, record, key, live)),
-                Probe::Skip => None,
+                Probe::Selected(key, live) => {
+                    exported.insert(key.as_str());
+                    Some((file, record, key, live))
+                }
+                Probe::Skip(key) => {
+                    exported.insert(key.as_str());
+                    None
+                }
             })
             .collect::<Vec<_>>();
         let checked = read_candidates(&mut pace, pending, |&(_, _, key, live)| {
@@ -671,6 +981,8 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
     parallel::sort_by(&mut candidates, |a, b| a.key.cmp(b.key));
     let mut matched = BTreeMap::new();
     let mut candidates = candidates.into_iter();
+    let mut counts = TransferCounts::default();
+    let (mut conflicts, mut added, mut cleared) = (0, 0, 0);
     // This pass reads in live key order and may need additional Windows
     // alias checks. Measure it independently of the initial probes.
     let mut recheck = parallel::Pace::for_batches(workers);
@@ -681,34 +993,22 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
             // A stale path is harmless unless it identifies another video in
             // either catalogue. Never swap watched history between such files,
             // even if their file size and timestamp are identical.
-            let saved = catalog_folder_key(Path::new(record.file_path()));
-            let relative = saved.strip_prefix(&root_key).unwrap_or(&saved);
-            // Editors may write ./Show//Episode.mkv. Path comparisons already
-            // ignore internal dots and repeated separators, but keep a leading
-            // dot. Use that same spelling for the Unix string index below.
-            let relative = relative.strip_prefix(".").unwrap_or(relative);
+            let Some(relative) = embedded_video_key(Path::new(record.file_path()), &root_key)
+            else {
+                return;
+            };
             let points_elsewhere = |path: &Path| {
                 #[cfg(windows)]
                 let different = live_keys.get(path).is_some_and(|(other, _)| *other != key);
                 #[cfg(not(windows))]
                 let different = path != Path::new(key)
                     && path
-                        .components()
-                        .collect::<PathBuf>()
                         .to_str()
                         .is_some_and(|other| current.entries.contains_key(other));
                 different || export_only.contains(path)
             };
-            if points_elsewhere(relative) {
-                return;
-            }
-            // A backup can have an obsolete or missing absolute path. Its
-            // original filename still identifies a conflicting sibling. Only
-            // compare names within this folder, never across seasons.
-            let name = record.raw_filename();
-            if name != live.raw_filename()
-                && Path::new(name).file_name().and_then(|leaf| leaf.to_str()) == Some(name)
-                && points_elsewhere(&catalog_folder_key(&Path::new(key).with_file_name(name)))
+            if points_elsewhere(&relative)
+                || sibling_conflict(key, record, &root_key, points_elsewhere)
             {
                 return;
             }
@@ -729,7 +1029,9 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
             record.set_fingerprint(*live.fingerprint());
             row.ready = true;
         });
+        let checked_paths = batch.len();
         batch.retain(|row| row.ready);
+        conflicts += checked_paths - batch.len();
         let checked = read_candidates(&mut recheck, batch, |row| {
             #[cfg(windows)]
             if row
@@ -743,9 +1045,17 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
                 .then_some(())
         });
         for (row, ()) in checked {
+            counts.include(&row.record);
+            match (row.live.is_watched(), row.record.is_watched()) {
+                (false, true) => added += 1,
+                (true, false) => cleared += 1,
+                _ => (),
+            }
             matched.insert(row.key.clone(), row.record);
         }
     }
+    let direct_matches = matched.len();
+    restore_series_shelves(current, &exported, &mut recheck, &mut matched);
     if !source.unchanged(path) || !Revision::from_file(&file).is_ok_and(|now| now == source) {
         return Err(
             "The selected export changed during import. Nothing was applied. Select a stable copy and try again."
@@ -754,13 +1064,23 @@ pub(crate) fn import(path: &Path, current: &AxonDirectoryCatalog) -> Result<Impo
     }
     verify_root()?;
     if matched.is_empty() {
-        return Err(
-            "No video on disk matched its relative path and file fingerprint. Nothing changed."
-                .into(),
-        );
+        if total == 0 {
+            return Err("This catalogue contains no videos. Nothing changed.".into());
+        }
+        return Err(format!(
+            "No video on disk matched its relative path and file fingerprint. {} Nothing changed.",
+            import_skips(total, export_only.len(), conflicts, saved_watched)
+        ));
     }
     Ok(Imported {
-        skipped: total - matched.len(),
+        counts,
+        direct_matches,
+        skipped: total - direct_matches,
+        skipped_watched: saved_watched - counts.watched,
+        absent: export_only.len(),
+        conflicts,
+        added,
+        cleared,
         matched,
     })
 }
@@ -1096,6 +1416,50 @@ mod tests {
             expected.set_fingerprint(*current.entries[key].fingerprint());
             assert_eq!(restored.matched[key], expected);
         }
+    }
+
+    #[test]
+    fn a_backup_with_numbers_from_a_fat32_drive_is_restored_without_them() {
+        let scratch = Scratch::new();
+        let mut backup = scratch.live_library();
+        let root = PathBuf::from(&backup.library_root);
+        let saved_as = backup.root_identity.clone();
+        for row in backup.entries.values_mut() {
+            assert!(row.fingerprint().object.is_some());
+            row.set_watched(true);
+        }
+        let path = scratch.path();
+        export(&path, &backup).unwrap();
+        // The library as this version sees it once the drive says that it is a FAT32 drive.
+        // Moving the files into place again gave them other numbers.
+        media_identity::pretend_fat(&root);
+        let mut current = backup.clone();
+        current.root_identity = media_identity::root_id(&root).unwrap();
+        assert_ne!(current.root_identity, saved_as);
+        crate::Core::models::drop_file_numbers(current.entries.values_mut());
+        for (key, row) in &mut current.entries {
+            row.set_watched(false);
+            let file = library_path(&root, key);
+            let stamp = fs::metadata(&file).unwrap().modified().unwrap();
+            fs::rename(&file, root.join("elsewhere")).unwrap();
+            fs::write(&file, key.as_bytes()).unwrap();
+            let again = File::options().write(true).open(&file).unwrap();
+            again.set_modified(stamp).unwrap();
+        }
+        let restored = import(&path, &current).unwrap();
+        assert_eq!((restored.skipped, restored.matched.len()), (0, 2));
+        for (key, row) in &restored.matched {
+            assert!(row.is_watched());
+            assert_eq!(row.fingerprint(), current.entries[key].fingerprint());
+            assert_eq!(row.fingerprint().object, None);
+        }
+        // An export from now on has none.
+        let again = scratch.0.join("again.axn2");
+        export(&again, &current).unwrap();
+        assert_eq!(import(&again, &current).unwrap().skipped, 0);
+        // Another drive is still another drive.
+        current.root_identity = "unix-1-0".into();
+        assert!(import(&path, &current).unwrap_err().contains("drive"));
     }
 
     #[test]
@@ -1669,6 +2033,27 @@ mod tests {
     }
 
     #[test]
+    fn impossible_file_times_do_not_count_as_restorable_videos() {
+        let scratch = Scratch::new();
+        let current = scratch.live_library();
+        let mut backup = current.clone();
+        let movie = backup.entries.get_mut(MOVIE).unwrap();
+        let mut fp = *movie.fingerprint();
+        fp.modified_unix_secs = u64::MAX;
+        movie.set_fingerprint(fp);
+        let path = scratch.path();
+        let report = export(&path, &backup).unwrap();
+        assert_eq!((report.unverified, report.unverified_watched), (1, 1));
+        let restored = import(&path, &current).unwrap();
+        assert_eq!((restored.skipped, restored.skipped_watched), (1, 1));
+        assert_eq!(restored.matched[SHOW], current.entries[SHOW]);
+        fs::remove_file(&path).unwrap();
+        backup.entries.remove(SHOW);
+        assert!(export(&path, &backup).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn export_requires_at_least_one_video_with_a_usable_modification_time() {
         let scratch = Scratch::new();
         let path = scratch.path();
@@ -1692,6 +2077,109 @@ mod tests {
         }
         assert!(export(&path, &current).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn confirming_one_cleared_mark_does_not_approve_another_with_equal_totals() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        for row in live.entries.values_mut() {
+            row.set_watched(true);
+        }
+        let path = scratch.path();
+        let mut backup = live.clone();
+        backup.entries.get_mut(MOVIE).unwrap().set_watched(false);
+        export(&path, &backup).unwrap();
+        let first = import(&path, &live).unwrap();
+        let verified = recheck_import(&path, &live, first).unwrap();
+        assert!(!verified.matched[MOVIE].is_watched());
+        assert!(verified.matched[SHOW].is_watched());
+        backup.entries.get_mut(MOVIE).unwrap().set_watched(true);
+        backup.entries.get_mut(SHOW).unwrap().set_watched(false);
+        fs::remove_file(&path).unwrap();
+        export(&path, &backup).unwrap();
+        let other = import(&path, &live).unwrap();
+        assert_eq!(verified.counts, other.counts);
+        assert!(
+            recheck_import(&path, &live, verified)
+                .unwrap_err()
+                .contains("Nothing was applied")
+        );
+        fs::remove_file(library_path(Path::new(&live.library_root), SHOW)).unwrap();
+        assert!(recheck_import(&path, &live, other).is_err());
+        assert!(live.entries.values().all(|row| row.is_watched()));
+    }
+
+    #[test]
+    fn mixed_backup_counts_unusable_marks_without_omitting_the_records() {
+        let scratch = Scratch::new();
+        let mut current = scratch.live_library();
+        current.entries.get_mut(MOVIE).unwrap().set_watched(false);
+        let mut backup = current.clone();
+        let movie = backup.entries.get_mut(MOVIE).unwrap();
+        movie.set_watched(true);
+        movie.set_fingerprint(FileFingerprint::default());
+        backup.entries.get_mut(SHOW).unwrap().set_watched(false);
+        let path = scratch.path();
+        let report = export(&path, &backup).unwrap();
+        assert_eq!(
+            report.counts,
+            TransferCounts {
+                movies: 1,
+                episodes: 1,
+                watched: 1
+            }
+        );
+        assert_eq!((report.unverified, report.unverified_watched), (1, 1));
+        let result = import(&path, &current).unwrap();
+        assert_eq!(
+            result.counts,
+            TransferCounts {
+                movies: 0,
+                episodes: 1,
+                watched: 0
+            }
+        );
+        assert_eq!((result.skipped, result.skipped_watched), (1, 1));
+        assert!(!result.matched.contains_key(MOVIE));
+        assert!(!current.entries[MOVIE].is_watched());
+        assert!(result.matched.contains_key(SHOW));
+    }
+
+    #[test]
+    fn skipped_watched_totals_cover_missing_and_unverified_videos_without_paths() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        for row in live.entries.values_mut() {
+            row.set_watched(true);
+        }
+        let path = scratch.path();
+        let report = export(&path, &live).unwrap();
+        assert_eq!((report.unverified, report.unverified_watched), (0, 0));
+        let all = import(&path, &live).unwrap();
+        assert_eq!((all.skipped_watched, all.counts.watched), (0, 2));
+        live.entries.remove(MOVIE);
+        let one = import(&path, &live).unwrap();
+        assert_eq!(
+            (one.skipped_watched, one.absent, one.counts.watched),
+            (1, 1, 1)
+        );
+        let label = import_skips(one.skipped, one.absent, one.conflicts, one.skipped_watched);
+        assert_eq!(
+            label,
+            "1 saved watched mark skipped. 1 skipped (not in library)."
+        );
+        fs::remove_file(library_path(Path::new(&live.library_root), SHOW)).unwrap();
+        let reason = import(&path, &live).unwrap_err();
+        assert!(
+            reason.contains("2 saved watched marks skipped."),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("1 not in library, 1 unverified"),
+            "{reason}"
+        );
+        assert!(!reason.contains(MOVIE) && !reason.contains(SHOW));
     }
 
     #[test]
@@ -2005,6 +2493,355 @@ mod tests {
     }
 
     #[test]
+    fn embedded_video_keys_keep_platform_spelling_and_reject_parent_steps() {
+        let root = catalog_folder_key(Path::new("Archive"));
+        let key = |name: &str| embedded_video_key(Path::new(name), &root);
+        let expected = Some(catalog_folder_key(Path::new("Fern/A.mkv")));
+        assert_eq!(key("Archive/Fern//./A.mkv"), expected);
+        assert_eq!(key("./Archive/Fern/A.mkv"), expected);
+        assert_eq!(key("./Fern/A.mkv"), expected);
+        assert_eq!(key("Archive/Fern/../A.mkv"), None);
+        #[cfg(windows)]
+        assert_eq!(key(r"ARCHIVE\.\fern\A.MKV"), key("Fern/a.mkv"));
+        #[cfg(not(windows))]
+        {
+            assert_ne!(key(r"Fern\A.mkv"), key("Fern/A.mkv"));
+            assert_ne!(key("fern/a.mkv"), key("Fern/A.mkv"));
+        }
+    }
+
+    fn add_episode(catalog: &mut AxonDirectoryCatalog, key: &str, number: u32) {
+        let path = library_path(Path::new(&catalog.library_root), key);
+        fs::write(&path, key.as_bytes()).unwrap();
+        let mut row = catalog.entries[SHOW].clone();
+        row.set_file_path(path.to_str().unwrap().into());
+        row.set_raw_filename(path.file_name().unwrap().to_str().unwrap().into());
+        row.set_fingerprint(compute_fingerprint(&path).unwrap());
+        row.set_watched(true);
+        let AxonCatalogRecord::TvSeriesEpisode { episode_number, .. } = &mut row else {
+            panic!()
+        };
+        *episode_number = number;
+        catalog.entries.insert(key.into(), row);
+    }
+
+    #[test]
+    fn conflicting_old_shelves_resolve_in_episode_order_and_rejected_rows_stay_skipped() {
+        let scratch = Scratch::new();
+        let mut current = scratch.live_library();
+        let second = "Fern/Another copy.mkv";
+        let third = "Fern/Fern.S01E03.mkv";
+        add_episode(&mut current, second, 2);
+        add_episode(&mut current, third, 3);
+        let mut backup = current.clone();
+        backup
+            .entries
+            .get_mut(SHOW)
+            .unwrap()
+            .set_shelf_genre("Mystery".into());
+        backup
+            .entries
+            .get_mut(second)
+            .unwrap()
+            .set_shelf_genre("Drama".into());
+        backup
+            .entries
+            .get_mut(third)
+            .unwrap()
+            .set_fingerprint(FileFingerprint::default());
+        export(&scratch.path(), &backup).unwrap();
+        let remake = "Fern/Fern.2026.S01E01.mkv";
+        add_episode(&mut current, remake, 1);
+        if let AxonCatalogRecord::TvSeriesEpisode { year_display, .. } =
+            current.entries.get_mut(remake).unwrap()
+        {
+            *year_display = "2026".into();
+        }
+        let restored = import(&scratch.path(), &current).unwrap();
+        assert_eq!((restored.direct_matches, restored.skipped), (3, 1));
+        assert_eq!(restored.matched[SHOW].shelf_genre(), "Mystery");
+        assert_eq!(restored.matched[second].shelf_genre(), "Mystery");
+        assert!(!restored.matched.contains_key(third));
+        assert!(!restored.matched.contains_key(remake));
+    }
+
+    #[test]
+    fn an_automatic_shelf_reset_follows_only_readable_new_siblings() {
+        let scratch = Scratch::new();
+        let mut current = scratch.live_library();
+        export(&scratch.path(), &current).unwrap();
+        let next = "Fern/Fern.S01E02.mkv";
+        let missing = "Fern/Fern.S01E03.mkv";
+        add_episode(&mut current, next, 2);
+        add_episode(&mut current, missing, 3);
+        fs::remove_file(library_path(Path::new(&current.library_root), missing)).unwrap();
+        for key in [SHOW, next, missing] {
+            current
+                .entries
+                .get_mut(key)
+                .unwrap()
+                .set_shelf_genre("Drama".into());
+        }
+        let restored = import(&scratch.path(), &current).unwrap();
+        assert_eq!((restored.direct_matches, restored.skipped), (2, 0));
+        assert!(restored.matched[SHOW].shelf_genre().is_empty());
+        assert!(restored.matched[next].shelf_genre().is_empty());
+        assert!(!restored.matched.contains_key(missing));
+    }
+
+    #[test]
+    fn imported_genre_only_changes_the_shelf_of_a_new_episode() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        let mut backup = live.clone();
+        backup.entries.retain(|k, _| k == SHOW);
+        backup
+            .entries
+            .get_mut(SHOW)
+            .unwrap()
+            .set_shelf_genre("Mystery".into());
+        export(&scratch.path(), &backup).unwrap();
+        let next = "Fern/Fern.S01E02.mkv";
+        let extra = "Fern/Fern.S01E03-trailer.mkv";
+        add_episode(&mut live, next, 2);
+        add_episode(&mut live, extra, 3);
+        let result = import(&scratch.path(), &live).unwrap();
+        assert_eq!(
+            (
+                result.direct_matches,
+                result.skipped,
+                result.added,
+                result.cleared
+            ),
+            (1, 0, 0, 0)
+        );
+        for key in [next, extra] {
+            let mut expected = live.entries[key].clone();
+            expected.set_shelf_genre("Mystery".into());
+            assert_eq!(result.matched[key], expected);
+        }
+        live.entries.extend(result.matched);
+        let repeated = import(&scratch.path(), &live).unwrap();
+        assert_eq!(repeated.matched.len(), 1);
+    }
+
+    #[test]
+    fn inherited_shelves_exclude_replaced_files_and_rejected_paths() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        let rejected = "Fern/Fern.S01E02.mkv";
+        let replaced = "Fern/Fern.S01E03.mkv";
+        let verified = "Fern/Fern.S01E04.mkv";
+        add_episode(&mut live, rejected, 2);
+        let mut backup = live.clone();
+        backup.entries.remove(MOVIE);
+        backup
+            .entries
+            .get_mut(SHOW)
+            .unwrap()
+            .set_shelf_genre("Mystery".into());
+        backup
+            .entries
+            .get_mut(rejected)
+            .unwrap()
+            .set_file_path(SHOW.into());
+        export(&scratch.path(), &backup).unwrap();
+        add_episode(&mut live, replaced, 3);
+        add_episode(&mut live, verified, 4);
+        fs::write(
+            library_path(Path::new(&live.library_root), replaced),
+            b"replacement",
+        )
+        .unwrap();
+        let restored = import(&scratch.path(), &live).unwrap();
+        assert_eq!(
+            (
+                restored.direct_matches,
+                restored.skipped,
+                restored.conflicts
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(restored.matched.len(), 2);
+        assert_eq!(restored.matched[verified].shelf_genre(), "Mystery");
+        assert!(restored.matched[verified].is_watched());
+        assert!(!restored.matched.contains_key(rejected));
+        assert!(!restored.matched.contains_key(replaced));
+    }
+    #[test]
+    fn conflicting_paths_are_counted_without_disclosing_filenames() {
+        let scratch = Scratch::new();
+        let live = scratch.live_library();
+        let mut backup = live.clone();
+        backup
+            .entries
+            .get_mut(MOVIE)
+            .unwrap()
+            .set_file_path(SHOW.into());
+        backup
+            .entries
+            .get_mut(SHOW)
+            .unwrap()
+            .set_file_path(MOVIE.into());
+        let path = scratch.path();
+        export(&path, &backup).unwrap();
+        let reason = import(&path, &live).unwrap_err();
+        assert!(reason.contains("2 skipped (2 path conflicts)."), "{reason}");
+        assert!(!reason.contains(SHOW) && !reason.contains(MOVIE));
+        assert_eq!(
+            skipped_summary(6, 2, 1),
+            "6 skipped (2 not in library, 1 path conflict, 3 unverified)."
+        );
+    }
+
+    #[test]
+    fn import_counts_only_verified_watched_transitions() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        let mut backup = live.clone();
+        backup.entries.get_mut(MOVIE).unwrap().set_watched(false);
+        backup.entries.get_mut(SHOW).unwrap().set_watched(true);
+        let path = scratch.path();
+        export(&path, &backup).unwrap();
+        let first = import(&path, &live).unwrap();
+        assert_eq!((first.added, first.cleared, first.skipped), (1, 1, 0));
+        live.entries = first.matched;
+        let repeat = import(&path, &live).unwrap();
+        assert_eq!((repeat.added, repeat.cleared, repeat.skipped), (0, 0, 0));
+        live.entries.remove(MOVIE);
+        fs::remove_file(library_path(Path::new(&live.library_root), SHOW)).unwrap();
+        let msg = import(&path, &live).unwrap_err();
+        assert!(
+            msg.contains("2 skipped (1 not in library, 1 unverified)."),
+            "{msg}"
+        );
+    }
+    #[test]
+    fn parent_steps_cannot_reassign_an_episodes_watched_mark() {
+        let scratch = Scratch::new();
+        let live = scratch.live_library();
+        let mut backup = live.clone();
+        let episode = backup.entries.get_mut(SHOW).unwrap();
+        episode.set_watched(true);
+        episode.set_file_path("Fern/Season/../Fern.S01E01.mkv".into());
+        let path = scratch.path();
+        export(&path, &backup).unwrap();
+        let restored = import(&path, &live).unwrap();
+        assert_eq!(
+            (restored.skipped, restored.absent, restored.conflicts),
+            (1, 0, 1)
+        );
+        assert!(restored.matched.contains_key(MOVIE));
+        assert!(!restored.matched.contains_key(SHOW));
+        assert!(!live.entries[SHOW].is_watched());
+    }
+
+    #[test]
+    fn a_path_in_the_filename_field_cannot_redirect_watched_history() {
+        let scratch = Scratch::new();
+        let mut live = scratch.live_library();
+        let next = "Fern/Fern.S01E02.mkv";
+        add_episode(&mut live, next, 2);
+        let full = live.entries[next].file_path().to_owned();
+        for (i, name) in [
+            next,
+            &full,
+            "./Fern//./Fern.S01E02.mkv",
+            "Fern/../Fern/Fern.S01E02.mkv",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut backup = live.clone();
+            backup.entries.remove(next);
+            let episode = backup.entries.get_mut(SHOW).unwrap();
+            episode.set_raw_filename(name.into());
+            episode.set_file_path(String::new());
+            episode.set_watched(true);
+            let path = scratch.0.join(format!("saved-name-{i}.axn2"));
+            export(&path, &backup).unwrap();
+            let restored = import(&path, &live).unwrap();
+            assert_eq!(
+                (
+                    restored.direct_matches,
+                    restored.skipped,
+                    restored.conflicts
+                ),
+                (1, 1, 1),
+                "{name}"
+            );
+            assert!(restored.matched.contains_key(MOVIE));
+            assert!(!restored.matched.contains_key(SHOW));
+            assert!(!live.entries[SHOW].is_watched());
+        }
+    }
+
+    #[test]
+    fn an_explicit_filename_path_checks_the_entire_backup_and_keeps_legitimate_names() {
+        let scratch = Scratch::new();
+        let live = scratch.live_library();
+        let absent = "Another Season/Fern.S01E01.mkv";
+        let mut backup = live.clone();
+        let mut other = live.entries[SHOW].clone();
+        other.set_file_path(absent.into());
+        backup.entries.insert(absent.into(), other);
+        for (i, name) in [
+            SHOW,
+            live.entries[SHOW].file_path(),
+            "./Fern.S01E01.mkv",
+            "Missing Season/Fern.S01E01.mkv",
+            absent,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = backup.entries.get_mut(SHOW).unwrap();
+            row.set_raw_filename(name.into());
+            row.set_watched(true);
+            let path = scratch.0.join(format!("other-season-{i}.axn2"));
+            export(&path, &backup).unwrap();
+            let restored = import(&path, &live).unwrap();
+            assert_eq!(restored.absent, 1);
+            if name == absent {
+                assert_eq!((restored.conflicts, restored.skipped), (1, 2));
+                assert!(!restored.matched.contains_key(SHOW));
+            } else {
+                assert_eq!((restored.conflicts, restored.skipped), (0, 1));
+                assert!(restored.matched[SHOW].is_watched());
+                assert_eq!(
+                    restored.matched[SHOW].raw_filename(),
+                    live.entries[SHOW].raw_filename()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortened_backup_name_cannot_link_unrelated_episode_folders() {
+        let scratch = Scratch::new();
+        let live = scratch.live_library();
+        let mut backup = live.clone();
+        let episode = backup.entries.get_mut(SHOW).unwrap();
+        episode.set_watched(true);
+        episode.set_file_path("./Episode.mkv".into());
+        episode.set_raw_filename(String::new());
+        let mut other = episode.clone();
+        other.set_file_path("Another Season/Episode.mkv".into());
+        backup
+            .entries
+            .insert("Another Season/Episode.mkv".into(), other);
+        let path = scratch.path();
+        export(&path, &backup).unwrap();
+        let restored = import(&path, &live).unwrap();
+        assert_eq!(restored.skipped, 1);
+        assert!(restored.matched[SHOW].is_watched());
+        assert_eq!(
+            restored.matched[SHOW].file_path(),
+            live.entries[SHOW].file_path()
+        );
+    }
+
+    #[test]
     fn transposed_export_keys_cannot_swap_watched_history_between_equal_content_stamps() {
         let scratch = Scratch::new();
         let mut live = scratch.live_library();
@@ -2062,6 +2899,25 @@ mod tests {
             row.set_raw_filename(String::new());
             row.set_file_path(format!("./{}", other.replace('/', "//./")));
         }
+        // A shortened path may carry just the other episode's basename,
+        // even when the separate filename field is empty.
+        let mut leaves = aliases.clone();
+        let mut dotted = aliases.clone();
+        for (key, other) in [(SHOW, second), (second, SHOW)] {
+            let name = other.rsplit('/').next().unwrap();
+            leaves
+                .entries
+                .get_mut(key)
+                .unwrap()
+                .set_file_path(format!("./{name}"));
+            let row = dotted.entries.get_mut(key).unwrap();
+            row.set_file_path(String::new());
+            row.set_raw_filename(format!("./{name}"));
+        }
+        let leaf_paths = scratch.0.join("crossed-leaves.axn2");
+        export(&leaf_paths, &leaves).unwrap();
+        let dotted_names = scratch.0.join("crossed-dotted.axn2");
+        export(&dotted_names, &dotted).unwrap();
         let alias_paths = scratch.0.join("crossed-paths.axn2");
         export(&alias_paths, &aliases).unwrap();
         let reversed_paths = scratch.0.join("reversed-paths.axn2");
@@ -2086,6 +2942,8 @@ mod tests {
             &reversed_paths,
             &names_only,
             &reversed_names,
+            &leaf_paths,
+            &dotted_names,
         ] {
             let restored = import(path, &live).unwrap();
             assert_eq!(restored.skipped, 2);
@@ -2381,10 +3239,78 @@ mod tests {
     }
 
     #[test]
+    fn a_substituted_publication_is_rejected_and_left_untouched() {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        let (staged, mut file) = stage(&path).unwrap();
+        file.write_all(b"original").unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        drop(file);
+        let moved = scratch.0.join("original.tmp");
+        let result = staged.publish_verified(&path, b"original", |tmp, destination| {
+            publish(tmp, destination).unwrap();
+            fs::rename(destination, &moved).unwrap();
+            let mut other = File::create_new(destination).unwrap();
+            other.write_all(b"switched").unwrap();
+            other.set_modified(modified).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        drop(staged);
+        assert_eq!(fs::read(&path).unwrap(), b"switched");
+        assert_eq!(fs::read(&moved).unwrap(), b"original");
+    }
+
+    #[test]
+    fn only_the_content_of_a_finished_export_counts() {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        let (staged, mut file) = stage(&path).unwrap();
+        file.write_all(b"original").unwrap();
+        drop(file);
+        // A new name can change the number of a file on a FAT32 drive, and a network drive can
+        // settle its time late. A copy has the same content, with neither.
+        staged
+            .publish_verified(&path, b"original", |tmp, destination| {
+                fs::copy(tmp, destination).map(|_| ())
+            })
+            .unwrap();
+        drop(staged);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+
+        let (staged, mut file) = stage(&scratch.0.join("second.axn2")).unwrap();
+        file.write_all(b"cut sho").unwrap();
+        drop(file);
+        let refused = staged.publish_verified(&path, b"cut short", |_, _| {
+            panic!("an incomplete file must not get its final name")
+        });
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_destination_created_after_staging_is_never_overwritten() {
+        let scratch = Scratch::new();
+        let path = scratch.path();
+        let (staged, file) = stage(&path).unwrap();
+        drop(file);
+        fs::write(&path, b"existing").unwrap();
+        assert_eq!(
+            staged
+                .publish_verified(&path, b"", publish)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists,
+        );
+        drop(staged);
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
     fn cleanup_does_not_delete_a_replacement_at_the_staged_path() {
         let scratch = Scratch::new();
-        let (staged, file) = stage(&scratch.path()).unwrap();
-        drop(file);
+        let (staged, _file) = stage(&scratch.path()).unwrap();
         let path = staged.path.clone();
         fs::rename(&path, scratch.0.join("moved.tmp")).unwrap();
         fs::write(&path, "unrelated").unwrap();
@@ -2406,6 +3332,35 @@ mod tests {
             assert!(destination(&scratch.0.join(name)).is_ok());
         }
         assert!(destination(&scratch.path().join(".")).is_err());
+    }
+
+    #[test]
+    fn an_export_cannot_become_a_library_of_the_catalogue() {
+        let scratch = Scratch::new();
+        let app = scratch.0.canonicalize().unwrap();
+        let data = app.join("data");
+        let libraries = data.join(CATALOGUE_FOLDER);
+        fs::create_dir_all(libraries.join("older")).unwrap();
+        let chosen = |path: PathBuf| allowed_destination(&path, Ok(app.clone()));
+        for folder in [
+            libraries.clone(),
+            libraries.join("."),
+            data.join("CATALOGUE"),
+        ] {
+            // Windows opens the same folder under either spelling.
+            let Ok(folder) = folder.canonicalize() else {
+                continue;
+            };
+            let refused = chosen(folder.join("backup.axn2")).unwrap_err();
+            assert!(refused.contains("different folder"), "{refused}");
+        }
+        for folder in [data, app.clone(), libraries.join("older")] {
+            assert!(chosen(folder.join("backup.axn2")).is_ok());
+        }
+        // Not knowing where KinoChest is stands in the way of its own file names only.
+        let lost = || Err(io::Error::other("gone"));
+        assert!(allowed_destination(&app.join("backup.axn2"), lost()).is_ok());
+        assert!(allowed_destination(&app.join("keys.axn2"), lost()).is_err());
     }
 
     #[cfg(unix)]

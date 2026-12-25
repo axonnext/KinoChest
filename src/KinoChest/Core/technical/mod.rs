@@ -104,11 +104,7 @@ fn inspect(folder: &Path, key: &str, expected: FileFingerprint) -> Option<(Media
     let target = media_identity::playable(folder, &path).ok()?;
     let mut file = media_identity::read_options().open(&target).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file()
-        || expected
-            .object
-            .is_some_and(|k| media_identity::file_key(&file).ok() != Some(k))
-    {
+    if !meta.is_file() || media_identity::is_another_file(&target, &file, expected.object) {
         return None;
     }
     if expected.modified_unix_secs != 0

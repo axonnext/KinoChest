@@ -10,7 +10,7 @@
 //! sent only in the body of the login request; the bearer token it returns goes in a header. None
 //! of the three ever appears in a URL, an error message, or a log line.
 
-use crate::Core::{omdb::format_tv_series_years, replies};
+use crate::Core::{air_date::AirDate, lookup::of_the_day, omdb::format_tv_series_years, replies};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,9 @@ const MAX_SERIES_EPISODES: usize = 100_000;
 pub enum TvdbError {
     /// TVDb answered definitively that nothing matches.
     NotFound(String),
+    /// TVDb answered, but what it says about this show does not fit together. That is no reason
+    /// to stop asking about other shows.
+    InvalidRecord(String),
     /// The key or PIN was refused, or no key is set: every further request would fail the same
     /// way.
     Fatal(String),
@@ -54,7 +57,10 @@ pub enum TvdbError {
 impl fmt::Display for TvdbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TvdbError::NotFound(msg) | TvdbError::Fatal(msg) | TvdbError::Transient(msg) => {
+            TvdbError::NotFound(msg)
+            | TvdbError::InvalidRecord(msg)
+            | TvdbError::Fatal(msg)
+            | TvdbError::Transient(msg) => {
                 write!(f, "TVDb: {msg}")
             }
             TvdbError::Cancelled => write!(f, "Cancelled"),
@@ -171,6 +177,16 @@ impl TvdbSeries {
         let list = &self.episodes;
         let positions = list.overall.get_or_init(|| list.overall_positions());
         positions.get(&number).and_then(|&i| list.rows.get(i))
+    }
+
+    /// The episode that aired on a day, for a daily show's file (see [`of_the_day`]).
+    pub(crate) fn aired_on(&self, day: AirDate, title: Option<&str>) -> Option<&TvdbEpisode> {
+        let day = day.to_string();
+        of_the_day(
+            self.episodes.rows.iter().filter(|row| row.aired == day),
+            |row| (row.season, &row.name),
+            title,
+        )
     }
 }
 
@@ -595,9 +611,9 @@ fn imdb_id_of(remote_ids: &[RemoteId]) -> Result<Option<String>, TvdbError> {
             .id
             .as_deref()
             .and_then(crate::Core::omdb::provider_imdb_id)
-            .ok_or_else(|| TvdbError::Transient("invalid IMDb cross-reference".into()))?;
+            .ok_or_else(|| TvdbError::InvalidRecord("invalid IMDb cross-reference".into()))?;
         if found.as_ref().is_some_and(|known| known != &id) {
-            return Err(TvdbError::Transient(
+            return Err(TvdbError::InvalidRecord(
                 "conflicting IMDb cross-references".into(),
             ));
         }
@@ -1024,7 +1040,7 @@ impl TvdbClient {
             .iter()
             .any(|hit| hit.series_id().is_none() || hit.names().next().is_none())
         {
-            return Err(TvdbError::Transient(
+            return Err(TvdbError::InvalidRecord(
                 "invalid series identity in search results".into(),
             ));
         }
@@ -1060,7 +1076,7 @@ impl TvdbClient {
                 // A search hit contradicts a missing detail page. Retry the
                 // ID as well as the title on the next matching file.
                 self.by_id.remove(&id);
-                TvdbError::Transient("series search result is missing its details".into())
+                TvdbError::InvalidRecord("series search result is missing its details".into())
             })?),
             None => None,
         };
@@ -1078,7 +1094,7 @@ impl TvdbClient {
             match self.get::<SeriesRecord>(&path, &[("meta", "translations"), ("short", "true")]) {
                 Ok((record, _)) if record.id == id && id != 0 => record,
                 Ok(_) => {
-                    return Err(TvdbError::Transient(
+                    return Err(TvdbError::InvalidRecord(
                         "series response has an unexpected ID".into(),
                     ));
                 }
@@ -1091,7 +1107,7 @@ impl TvdbClient {
         let episodes = self.episodes(id)?;
         let series = Arc::new(series_from(record, episodes));
         if series.name.is_empty() {
-            return Err(TvdbError::Transient(
+            return Err(TvdbError::InvalidRecord(
                 "series response is missing its title".into(),
             ));
         }
@@ -1111,7 +1127,7 @@ impl TvdbClient {
             Ok((record, _)) if record.id == id && id != 0 => {
                 Ok(Some(series_from(record, Vec::new()).overview))
             }
-            Ok(_) => Err(TvdbError::Transient(
+            Ok(_) => Err(TvdbError::InvalidRecord(
                 "series response has an unexpected ID".into(),
             )),
             Err(TvdbError::NotFound(_)) => Ok(None),
@@ -1140,7 +1156,7 @@ impl TvdbClient {
                         .as_deref()
                         .is_some_and(|value| !value.trim().eq_ignore_ascii_case(slug))
                 {
-                    return Err(TvdbError::Transient(
+                    return Err(TvdbError::InvalidRecord(
                         "TVDb returned a different series address".into(),
                     ));
                 }
@@ -1174,7 +1190,7 @@ impl TvdbClient {
                 imdb_id_of(&record.remote_ids)?
             }
             Ok(_) => {
-                return Err(TvdbError::Transient(
+                return Err(TvdbError::InvalidRecord(
                     "TVDb returned a different episode".into(),
                 ));
             }
@@ -1217,7 +1233,7 @@ impl TvdbClient {
                     }
                     return Err(match err {
                         TvdbError::NotFound(_) => {
-                            TvdbError::Transient("a later episode page is missing".into())
+                            TvdbError::InvalidRecord("a later episode page is missing".into())
                         }
                         other => other,
                     });
@@ -1229,13 +1245,13 @@ impl TvdbClient {
                 .and_then(|series| series.id)
                 .is_some_and(|parent| parent != id)
             {
-                return Err(TvdbError::Transient(
+                return Err(TvdbError::InvalidRecord(
                     "episode page belongs to a different series".into(),
                 ));
             }
             if let Some(total) = links.total_items {
                 if progress.total.is_some_and(|previous| previous != total) {
-                    return Err(TvdbError::Transient(
+                    return Err(TvdbError::InvalidRecord(
                         "episode total changed during pagination".into(),
                     ));
                 }
@@ -1250,10 +1266,10 @@ impl TvdbClient {
                 .is_some_and(|next| !next.trim().is_empty());
             let Some(batch) = batch.filter(|batch| !batch.is_empty() || !has_next) else {
                 self.pending_episodes.insert(key, progress);
-                return Err(TvdbError::Transient("incomplete episode page".into()));
+                return Err(TvdbError::InvalidRecord("incomplete episode page".into()));
             };
             if batch.len() > MAX_SERIES_EPISODES.saturating_sub(progress.episodes.len()) {
-                return Err(TvdbError::Transient(
+                return Err(TvdbError::InvalidRecord(
                     "episode list exceeds the size limit".into(),
                 ));
             }
@@ -1268,7 +1284,7 @@ impl TvdbClient {
                         .zip(episode.number)
                         .is_some_and(|position| !progress.positions.insert(position))
                 {
-                    return Err(TvdbError::Transient("inconsistent episode list".into()));
+                    return Err(TvdbError::InvalidRecord("inconsistent episode list".into()));
                 }
             }
             progress.episodes.extend(batch);
@@ -1277,7 +1293,7 @@ impl TvdbClient {
                     .total
                     .is_some_and(|total| progress.episodes.len() != total)
                 {
-                    return Err(TvdbError::Transient(
+                    return Err(TvdbError::InvalidRecord(
                         "episode count disagrees with the listing".into(),
                     ));
                 }
@@ -1325,7 +1341,7 @@ impl TvdbClient {
             })
             .collect();
         if had_hits && candidates.is_empty() {
-            return Err(TvdbError::Transient(
+            return Err(TvdbError::InvalidRecord(
                 "no usable series in search results".into(),
             ));
         }
@@ -1563,7 +1579,7 @@ mod tests {
         let mut tvdb = client(base);
         assert!(matches!(
             tvdb.find_series("Breaking Bad", None),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         let series = tvdb.find_series("Breaking Bad", None).unwrap().unwrap();
         assert_eq!(series.episode(1, 1).unwrap().name, "Pilot");
@@ -2093,7 +2109,7 @@ mod tests {
         let mut tvdb = client(endpoint);
         assert!(matches!(
             tvdb.series_by_slug("story"),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -2114,7 +2130,7 @@ mod tests {
         );
         assert!(matches!(
             tvdb.episode_imdb_id(Some(43), 15),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         assert_eq!(seen.lock().unwrap().len(), 3);
     }
@@ -2209,12 +2225,12 @@ mod tests {
         let mut tvdb = client(endpoint);
         assert!(matches!(
             tvdb.find_series("Wrong", None),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         assert!(tvdb.find_series("Wrong", None).unwrap().is_none());
         assert!(matches!(
             tvdb.search_candidates("Wrong", None),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         assert!(tvdb.search_candidates("Wrong", None).unwrap().is_empty());
         assert_eq!(server.lock().unwrap().len(), 5);
@@ -2241,7 +2257,7 @@ mod tests {
         let mut tvdb = client(endpoint);
         assert!(matches!(
             tvdb.find_series("BB", None),
-            Err(TvdbError::Transient(_))
+            Err(TvdbError::InvalidRecord(_))
         ));
         let found = tvdb.find_series("BB", None).unwrap().unwrap();
         assert_eq!(found.id, 81189);

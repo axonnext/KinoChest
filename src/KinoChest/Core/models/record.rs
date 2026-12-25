@@ -108,6 +108,22 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Takes the file numbers out of videos on a drive where they do not last (see
+/// `media_identity`). Returns how many videos had one.
+pub(crate) fn drop_file_numbers<'a>(
+    records: impl Iterator<Item = &'a mut AxonCatalogRecord>,
+) -> usize {
+    let mut dropped = 0;
+    for record in records {
+        let saved = *record.fingerprint();
+        if saved.object.is_some() {
+            record.set_fingerprint(saved.content_stamp());
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }

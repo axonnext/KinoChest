@@ -229,6 +229,21 @@ fn episode_positions_preserve_long_numbers_and_distinguish_absolute_numbering() 
 }
 
 #[test]
+fn an_episode_known_by_its_day_shows_the_day() {
+    for season in [None, Some(29)] {
+        assert_eq!(episode_position(season, 20240315), "2024-03-15");
+        assert_eq!(
+            episode_display_line("Guest", season, 20240315),
+            "Guest · 2024-03-15"
+        );
+        assert_eq!(
+            episode_display_line("Episode", season, 20240315),
+            "2024-03-15"
+        );
+    }
+}
+
+#[test]
 fn matching_local_show_titles_share_one_watch_history_across_sigma_forms() {
     let mut catalog = AxonDirectoryCatalog::default();
     for (number, title) in [(1, "ΧΟΡΟΣ"), (2, "χοροσ")] {
@@ -1783,6 +1798,35 @@ fn windows_catalogue_and_export_names_follow_the_folder_rules() {
     }
     #[cfg(unix)]
     assert!(valid_library_key("Series/Season 1/Episode?.mkv"));
+}
+
+#[test]
+fn a_resolved_windows_path_gets_its_ordinary_form_only_when_it_names_the_same_file() {
+    for (path, ordinary) in [
+        (
+            r"\\?\D:\Films\Alien (1979)\Alien.mkv",
+            r"D:\Films\Alien (1979)\Alien.mkv",
+        ),
+        (r"\\?\D:\", r"D:\"),
+        (r"\\?\UNC\nas\Video\Alien.mkv", r"\\nas\Video\Alien.mkv"),
+        (r"\\?\unc\nas\Video", r"\\nas\Video"),
+    ] {
+        assert_eq!(ordinary_windows_path(path).as_deref(), Some(ordinary));
+        assert_eq!(ordinary_windows_path(ordinary), None);
+    }
+    for path in [
+        r"\\?\D:\Films\Alien.",
+        r"\\?\D:\Films\Alien ",
+        r"\\?\D:\Films\..\Alien.mkv",
+        r"\\?\D:\Films\\Alien.mkv",
+        r"\\?\D:\Films\AUX.mkv",
+        r"\\?\D:Alien.mkv",
+        r"\\?\UNC\nas",
+        r"\\?\Volume{0123}\Alien.mkv",
+        r"\\.\D:\Alien.mkv",
+    ] {
+        assert_eq!(ordinary_windows_path(path), None, "{path}");
+    }
 }
 
 #[test]

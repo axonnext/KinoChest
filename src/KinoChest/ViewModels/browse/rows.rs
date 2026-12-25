@@ -2182,3 +2182,130 @@ pub(crate) mod tests {
         }
     }
 }
+
+// Exercise the same movie and series queries in Shelf and List. Set
+// KC_SEARCH_ROWS=40,2049,10000 to time the two views at larger sizes.
+// The timed section excludes indexing, disk access and window rendering.
+#[test]
+fn title_search_counts_in_both_views() {
+    use crate::Core::fixtures::{episode, movie};
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    fn sample(rows: usize, titles_only: bool) -> AxonDirectoryCatalog {
+        let mut cat = AxonDirectoryCatalog {
+            library_root: "/lib".into(),
+            ..Default::default()
+        };
+        for i in 0..rows {
+            let n = i / 2;
+            let mut record = if i % 2 == 0 {
+                let mut film = movie(&format!("Glacier Feature {n:05}"), "1999", "7.1", false);
+                if let AxonCatalogRecord::Movie {
+                    imdb_id, imdb_url, ..
+                } = &mut film
+                {
+                    *imdb_id = format!("tt{}", 1_000_000 + n);
+                    *imdb_url = crate::Core::omdb::imdb_title_url(imdb_id);
+                }
+                film
+            } else {
+                let series = n / 12;
+                let ep = (n % 12 + 1) as u32;
+                let mut item = episode(&format!("tt{}", 2_000_000 + series), "2021", 1, ep);
+                if let AxonCatalogRecord::TvSeriesEpisode {
+                    show_name,
+                    episode_imdb_id,
+                    episode_imdb_url,
+                    raw_filename,
+                    file_path,
+                    ..
+                } = &mut item
+                {
+                    *show_name = format!("Glacier Trails {series:05}");
+                    *episode_imdb_id = format!("tt{}", 3_000_000 + n);
+                    *episode_imdb_url = crate::Core::omdb::imdb_title_url(episode_imdb_id);
+                    *raw_filename = format!("Trails_{series:05}.S01E{ep:02}.mkv");
+                    *file_path = format!("/lib/{raw_filename}");
+                }
+                item
+            };
+            if titles_only {
+                // No filename or directory can contain a search term.
+                let name = format!("asset_{i:05}.mkv");
+                record.set_file_path(format!("/lib/{name}"));
+                record.set_raw_filename(name);
+                if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut record {
+                    *episode_name = format!("Amber Crossing {n:05}");
+                }
+            }
+            assert!(
+                cat.entries
+                    .insert(record.raw_filename().into(), record)
+                    .is_none()
+            );
+        }
+        cat.reindex_series();
+        cat
+    }
+
+    const RUNS: usize = 3;
+    let requested = std::env::var("KC_SEARCH_ROWS").ok();
+    let sizes = requested.as_deref().unwrap_or("40");
+    if requested.is_some() {
+        println!(
+            "Synthetic catalogue, debug_assertions={}, median of {RUNS} runs",
+            cfg!(debug_assertions)
+        );
+    }
+    for size in sizes.split(',') {
+        let rows: usize = size.trim().parse().expect("integer size in KC_SEARCH_ROWS");
+        assert!((2..=100_000).contains(&rows));
+        let titles_only =
+            requested.is_none() || std::env::var("KC_SEARCH_TITLES_ONLY").as_deref() == Ok("1");
+        let cat = sample(rows, titles_only);
+        for (query, expected) in [
+            ("Glacier Feature 00000", 1),
+            ("Glacier Trails 00000", 12.min(rows / 2)),
+            ("feature 0000", 10.min(rows.div_ceil(2))),
+            ("trails 0000", 120.min(rows / 2)),
+        ]
+        .into_iter()
+        .chain(titles_only.then_some(("Amber Crossing 00000", 1)))
+        {
+            let search = |view: usize| {
+                let cat = black_box(&cat);
+                let query = black_box(query);
+                let scope = &Scope::Everything;
+                let sort = SortMode::TitleAsc;
+                if view == 0 {
+                    black_box(shelf::build_shelf_view(cat, query, scope, sort)).shown
+                } else {
+                    black_box(build_catalog_view(cat, query, scope, sort)).shown
+                }
+            };
+            let mut samples = [Vec::<Duration>::new(), Vec::new()];
+            for view in 0..2 {
+                assert_eq!(search(view), expected, "{query:?}, view {view}");
+            }
+            if requested.is_none() {
+                continue;
+            }
+            for pass in 0..RUNS {
+                for view in [pass % 2, 1 - pass % 2] {
+                    let start = Instant::now();
+                    let shown = search(view);
+                    samples[view].push(start.elapsed());
+                    assert_eq!(shown, expected, "{query:?}, view {view}");
+                }
+            }
+            let [shelf_ms, list_ms] = samples.map(|mut times| {
+                times.sort_unstable();
+                times[times.len() / 2].as_secs_f64() * 1000.0
+            });
+            println!(
+                "videos={rows} query={query:?} hits={expected} shelf_ms={shelf_ms:.3} list_ms={list_ms:.3}"
+            );
+        }
+    }
+}

@@ -7,6 +7,9 @@ use super::*;
 pub enum OmdbError {
     /// OMDb answered definitively that nothing matches (`Movie not found!`, `Incorrect IMDb ID.`).
     NotFound(String),
+    /// OMDb answered, but what it says about this title does not fit together or belongs to
+    /// another title. That is no reason to stop asking about other titles.
+    InvalidRecord(String),
     /// The API key is missing or invalid, or the daily request limit is used up. Every further
     /// request in this session would fail the same way.
     Fatal(String),
@@ -21,7 +24,7 @@ impl fmt::Display for OmdbError {
         match self {
             OmdbError::NotFound(msg) => write!(f, "OMDb: {msg}"),
             OmdbError::Fatal(msg) => write!(f, "OMDb: {msg}"),
-            OmdbError::Transient(msg) => write!(f, "{msg}"),
+            OmdbError::InvalidRecord(msg) | OmdbError::Transient(msg) => write!(f, "{msg}"),
             OmdbError::Cancelled => write!(f, "Cancelled"),
         }
     }
@@ -32,6 +35,14 @@ impl fmt::Display for OmdbError {
 pub(crate) enum IdLookupError {
     Request(OmdbError),
     Conflict(OmdbError),
+}
+
+impl IdLookupError {
+    pub(super) fn into_error(self) -> OmdbError {
+        match self {
+            Self::Request(error) | Self::Conflict(error) => error,
+        }
+    }
 }
 
 /// OMDb title/episode payload. Episode responses (`&i=tt...&Season=&Episode=`, or `&i=` with an
@@ -104,7 +115,7 @@ impl OmdbTitleResponse {
             .as_deref()
             .and_then(provider_imdb_id)
             .ok_or_else(|| {
-                OmdbError::Transient("OMDb returned an invalid or missing title ID".into())
+                OmdbError::InvalidRecord("OMDb returned an invalid or missing title ID".into())
             })?;
         if expected_id.is_some_and(|expected| expected != id.as_str())
             || self
@@ -117,7 +128,7 @@ impl OmdbTitleResponse {
                 .is_none_or(|value| value.trim().is_empty())
             || kind.is_some_and(|kind| !self.has_type(kind))
         {
-            return Err(OmdbError::Transient(
+            return Err(OmdbError::InvalidRecord(
                 "OMDb returned an incomplete or inconsistent title".into(),
             ));
         }
@@ -196,6 +207,8 @@ pub(super) struct OmdbSeasonResponse {
 pub(super) struct OmdbSeasonEpisode {
     #[serde(rename = "Title")]
     pub(super) title: Option<String>,
+    #[serde(rename = "Released")]
+    pub(super) released: Option<String>,
     #[serde(rename = "imdbRating")]
     pub(super) rating: Option<String>,
     #[serde(rename = "Episode")]

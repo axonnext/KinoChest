@@ -68,19 +68,21 @@ pub(super) fn ordinary_entry(meta: &fs::Metadata) -> bool {
     meta.is_dir() || meta.is_file()
 }
 
-/// A failed identity read or an unexpected volume is not evidence that a
-/// video was replaced. A definite mismatch prevents playback until a scan
-/// reconciles the path, even when the old size and timestamp were preserved.
+/// A different volume or a failed identity read can mean an offline mount.
+/// Even a non-video file at the old path then tells us nothing about the recording.
+fn expected_volume(saved: FileFingerprint, found: FileFingerprint) -> bool {
+    saved
+        .object
+        .is_none_or(|[volume, _]| found.object.is_some_and(|[current, _]| current == volume))
+}
+
+/// Hold a confirmed replacement for the next scan, including copies with
+/// the original size and modification time but a different file number.
 pub(crate) fn confirmed_file_change(saved: FileFingerprint, found: FileFingerprint) -> bool {
-    if saved.is_unknown() || found.is_unknown() {
-        return false;
-    }
-    if let Some([volume, _]) = saved.object
-        && found.object.is_none_or(|[current, _]| current != volume)
-    {
-        return false;
-    }
-    !cached_file(saved, found)
+    !saved.is_unknown()
+        && !found.is_unknown()
+        && expected_volume(saved, found)
+        && !cached_file(saved, found)
 }
 
 /// Check only known paths on a worker. The flag is true when the row is hidden.
@@ -110,7 +112,7 @@ pub(crate) fn check_video_paths_after_scan(
     }
     let root_state = || {
         let identity = media_identity::root_id(root)?;
-        if !expected_root.is_empty() && identity != expected_root {
+        if !expected_root.is_empty() && !media_identity::same_root(expected_root, &identity) {
             return None;
         }
         let mounts = unmounted_mount_points();
@@ -213,15 +215,7 @@ pub(super) fn video_missing(
         }
         Ok(meta) if !ordinary_entry(&meta) => return None,
         Ok(meta) if meta.is_dir() => true,
-        Ok(_)
-            if !hidden
-                && reviewed
-                && video_extension(path) == VideoExtension::Shared
-                && matches!(read_video_signature(path), Ok(false)) =>
-        {
-            true
-        }
-        Ok(meta) if !fingerprint.is_unknown() => {
+        Ok(meta) => {
             // Unix already returned the file number in the same stat.
             // On Windows compare known IDs using a non-following handle.
             let found = if cfg!(windows) && fingerprint.object.is_some() {
@@ -230,7 +224,8 @@ pub(super) fn video_missing(
                 metadata_stamp(&meta)?
             };
             if hidden {
-                if !cached_file(fingerprint, found)
+                if fingerprint.is_unknown()
+                    || !cached_file(fingerprint, found)
                     || (video_extension(path) == VideoExtension::Shared
                         && !matches!(read_video_signature(path), Ok(true)))
                 {
@@ -239,6 +234,10 @@ pub(super) fn video_missing(
                 false
             } else {
                 confirmed_file_change(fingerprint, found)
+                    || (reviewed
+                        && expected_volume(fingerprint, found)
+                        && video_extension(path) == VideoExtension::Shared
+                        && matches!(read_video_signature(path), Ok(false)))
             }
         }
         _ => return None,

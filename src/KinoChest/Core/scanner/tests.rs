@@ -164,7 +164,7 @@ fn isolated_unrated_pages_stop_at_quota_and_do_not_retry_a_rejected_season() {
             1
         );
         assert_eq!(calls.len(), if fatal { 4 } else { 5 });
-        assert!(scan.omdb_problem.is_some());
+        assert_eq!(scan.omdb_problem.is_some(), fatal);
         assert_eq!(scan.ratings.len(), usize::from(!fatal));
         if !fatal {
             assert_eq!(scan.ratings[0].rating, "7.4");
@@ -1435,6 +1435,30 @@ fn a_directory_replacing_a_video_hides_it_before_removal_review() {
 }
 
 #[test]
+fn a_reviewed_episode_on_an_unexpected_volume_keeps_its_visibility() {
+    let root = scratch_dir("recording-other-volume");
+    let identity = media_identity::root_id(&root).unwrap();
+    let key = "Show/Season 02/S02E04.ts";
+    let path = touch(&root, key, 72);
+    assert!(!read_video_signature(&path).unwrap());
+    let found = compute_fingerprint(&path).unwrap();
+    let [volume, file] = found.object.unwrap_or_default();
+    let saved = found.with_object(Some([volume ^ 1, file]));
+    let check = |hidden| {
+        check_video_paths_after_scan(
+            &root,
+            &identity,
+            vec![(key.into(), saved, hidden)],
+            &AtomicBool::new(false),
+            &BTreeSet::from([key.into()]),
+        )
+    };
+    assert!(check(false).is_empty());
+    assert!(check(true).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reviewed_shared_recordings_need_a_video_signature_to_return_even_at_epoch() {
     let root = scratch_dir("check-shared-replacement");
     let identity = media_identity::root_id(&root).unwrap();
@@ -2595,6 +2619,7 @@ fn which_known_files_are_looked_up_again() {
         episode_to_rate: None,
         absolute_page: None,
         native_episode: None,
+        misread: false,
         added_unix_secs: 0,
     };
     let both = Asking {
@@ -3631,6 +3656,7 @@ fn unchanged_files_are_cached_and_stale_paths_refreshed() {
             episode_to_rate: None,
             absolute_page: None,
             native_episode: None,
+            misread: false,
             added_unix_secs: 0,
         },
     );
@@ -3660,6 +3686,7 @@ fn moved_file_keeps_its_record_and_renamed_file_keeps_watched() {
         episode_to_rate: None,
         absolute_page: None,
         native_episode: None,
+        misread: false,
         added_unix_secs: 0,
     };
     snapshot.insert("Film.2001.mkv".into(), entry(&moved, "Film.2001.mkv"));
@@ -4527,6 +4554,147 @@ fn an_unambiguous_cross_volume_move_can_still_change_file_number() {
 }
 
 #[test]
+fn a_library_on_a_fat32_drive_is_compared_without_file_numbers() {
+    let root = scratch_dir("fat32");
+    let films = ["Blade Runner (1982).mkv", "Alien (1979).mkv"];
+    let mut library = AxonDirectoryCatalog::default();
+    for (n, film) in films.iter().enumerate() {
+        touch(&root, &format!("Movies/{film}"), 70 + n);
+    }
+    let first = scan_directory(request(&root, ScanSnapshot::new()), |_| {});
+    merge::apply_scan_result(&mut library, &first);
+    for (n, row) in library.entries.values_mut().enumerate() {
+        let stamp = *row.fingerprint();
+        let [drive, number] = stamp
+            .object
+            .expect("a number, as earlier versions saved it");
+        row.set_fingerprint(stamp.with_object(Some([drive, number ^ 8])));
+        row.set_watched(true);
+        row.set_shelf_genre("Science Fiction".into());
+        row.set_added_unix_secs(40 + n as u64);
+        let AxonCatalogRecord::Movie {
+            tmdb_id,
+            last_lookup_unix_secs,
+            ..
+        } = row
+        else {
+            panic!("a film")
+        };
+        *tmdb_id = format!("{}", 78 + n);
+        *last_lookup_unix_secs = 1_799_999_999;
+    }
+    media_identity::pretend_fat(&root);
+    let rescan = |library: &mut AxonDirectoryCatalog| {
+        let scan = scan_with_hidden(
+            request(&root, snapshot_of(library)),
+            HiddenSnapshot::new(),
+            true,
+            |_| {},
+        );
+        assert!(scan.without_numbers);
+        let merged = crate::Core::visibility::merge_available_files(
+            library,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            &scan,
+            true,
+        );
+        (scan, merged)
+    };
+    // The first scan only drops the numbers.
+    let (scan, merged) = rescan(&mut library);
+    assert!(scan.resolved.is_empty() && scan.unreadable_dirs.is_empty());
+    assert_eq!((merged.refreshed, merged.updated, merged.added), (2, 0, 0));
+    assert!(merged.needs_full_save());
+    assert!(
+        library
+            .entries
+            .values()
+            .all(|row| row.fingerprint().object.is_none())
+    );
+    // The next one has nothing to do.
+    let (scan, merged) = rescan(&mut library);
+    assert!(!merged.changed() && scan.resolved.is_empty() && scan.refreshed.is_empty());
+    // Moving a file gives it another number there. It is still the same film.
+    fs::create_dir(root.join("Science Fiction")).unwrap();
+    for film in films {
+        fs::rename(
+            root.join("Movies").join(film),
+            root.join("Science Fiction").join(film),
+        )
+        .unwrap();
+    }
+    let (_, merged) = rescan(&mut library);
+    assert_eq!((merged.moved, merged.added, merged.pruned), (2, 0, 0));
+    for (n, film) in films.iter().rev().enumerate() {
+        let row = &library.entries[&format!("Science Fiction/{film}")];
+        assert!(row.is_watched());
+        assert_eq!(row.shelf_genre(), "Science Fiction");
+        assert_eq!(row.added_unix_secs(), 40 + n as u64);
+    }
+    // Another file in its place still shows by its size.
+    let replaced = format!("Science Fiction/{}", films[0]);
+    touch(&root, &replaced, 500);
+    let (scan, _) = rescan(&mut library);
+    assert_eq!(
+        scan.deferred_replacements.keys().collect::<Vec<_>>(),
+        [&replaced],
+        "resolved {:?}, refreshed {:?}",
+        scan.resolved,
+        scan.refreshed
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_library_that_came_to_a_fat32_drive_from_another_one_keeps_its_history() {
+    let root = scratch_dir("fat32-from-elsewhere");
+    touch(&root, "Movies/Alien (1979).mkv", 70);
+    touch(&root, "Extras/Interview.mkv", 71);
+    let mut library = AxonDirectoryCatalog::default();
+    let first = scan_directory(request(&root, ScanSnapshot::new()), |_| {});
+    merge::apply_scan_result(&mut library, &first);
+    let row = library.entries.values_mut().next().unwrap();
+    let on_ntfs = row.fingerprint().with_object(Some([0xc0ff_ee00, 7]));
+    row.set_fingerprint(on_ntfs);
+    row.set_watched(true);
+    let mut extra = row.clone();
+    extra.set_file_path(root.join("Extras/Interview.mkv").to_str().unwrap().into());
+    extra.set_raw_filename("Interview.mkv".into());
+    extra.set_fingerprint(
+        compute_fingerprint(&root.join("Extras/Interview.mkv"))
+            .unwrap()
+            .with_object(Some([0xc0ff_ee00, 8])),
+    );
+    let mut extras = BTreeMap::from([("Extras/Interview.mkv".to_owned(), extra)]);
+    media_identity::pretend_fat(&root);
+    fs::rename(
+        root.join("Movies/Alien (1979).mkv"),
+        root.join("Alien (1979).mkv"),
+    )
+    .unwrap();
+    let scan = scan_with_hidden(
+        request(&root, snapshot_of(&library)),
+        hidden_snapshot(&extras),
+        true,
+        |_| {},
+    );
+    let merged = crate::Core::visibility::merge_available_files(
+        &mut library,
+        &mut BTreeMap::new(),
+        &mut extras,
+        &scan,
+        true,
+    );
+    assert_eq!((merged.moved, merged.added, merged.pruned), (1, 0, 0));
+    let row = &library.entries["Alien (1979).mkv"];
+    assert!(row.is_watched());
+    assert_eq!(row.fingerprint().object, None);
+    assert_eq!(extras.values().next().unwrap().fingerprint().object, None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn extra_folder_round_trip_preserves_order_and_history_across_read_windows() {
     use crate::Core::merge::{apply_reviewed_scan, apply_scan_result};
     let root = scratch_dir("extra-read-windows");
@@ -4888,6 +5056,63 @@ fn a_hidden_extra_can_move_out_of_a_directory_replaced_by_a_regular_file() {
     assert_eq!((summary.moved, summary.added), (1, 0));
     assert_eq!(catalog.entries[to].added_unix_secs(), 123);
     assert!(hidden.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_hidden_rename_waits_for_a_verifiable_old_path_and_keeps_its_date() {
+    use crate::Core::merge::{apply_reviewed_scan, apply_scan_result};
+    let root = scratch_dir("hidden-old-path");
+    let from = "Extras/Movie.mkv";
+    let to = "Movie.mkv";
+    let old = touch(&root, from, 27);
+    let mut req = request(&root, ScanSnapshot::new());
+    req.ignore_samples = false;
+    let mut catalog = AxonDirectoryCatalog::default();
+    apply_scan_result(&mut catalog, &scan_directory(req, |_| {}));
+    let mut hidden = std::mem::take(&mut catalog.entries);
+    let original = hidden.get_mut(from).unwrap();
+    original.set_added_unix_secs(123);
+    original.set_watched(true);
+    fs::rename(&old, root.join(to)).unwrap();
+    let scan = || {
+        scan_with_hidden(
+            request(&root, ScanSnapshot::new()),
+            hidden_snapshot(&hidden),
+            true,
+            |_| {},
+        )
+    };
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("missing"), &old).unwrap();
+        let pending = scan();
+        assert!(pending.resolved.is_empty() && pending.hidden_sources.is_empty());
+        fs::remove_file(&old).unwrap();
+    }
+
+    fs::create_dir(&old).unwrap();
+    let review = scan();
+    let missing = [from.to_owned()];
+    let cancel = AtomicBool::new(false);
+    assert_eq!(review.renamed_from[to], from);
+    assert!(review_still_valid(&review, &missing, &cancel));
+    // A regular file appearing in place of that directory requires a new review.
+    fs::remove_dir(&old).unwrap();
+    touch(&root, from, 73);
+    assert!(!review_still_valid(&review, &missing, &cancel));
+    fs::remove_file(&old).unwrap();
+    fs::create_dir(&old).unwrap();
+    let ready = scan();
+    assert!(review_still_valid(&ready, &missing, &cancel));
+    let summary = apply_reviewed_scan(&mut catalog, &ready, &mut hidden, true);
+    assert_eq!((summary.moved, summary.added, summary.pruned), (1, 0, 0));
+    assert!(hidden.is_empty() && catalog.entries[to].is_watched());
+    assert_eq!(catalog.entries[to].added_unix_secs(), 123);
+    let again = scan_directory(request(&root, snapshot_of(&catalog)), |_| {});
+    assert!(!apply_scan_result(&mut catalog, &again).changed());
+    assert_eq!(catalog.entries[to].added_unix_secs(), 123);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -5359,6 +5584,7 @@ fn a_video_is_dated_when_a_scan_adds_it_and_keeps_its_date() {
         episode_to_rate: None,
         absolute_page: None,
         native_episode: None,
+        misread: false,
         added_unix_secs: added,
     };
     let mut snapshot = ScanSnapshot::new();
@@ -5409,6 +5635,7 @@ fn a_movie_renamed_to_number_it_in_its_series_keeps_its_record() {
         episode_to_rate: None,
         absolute_page: None,
         native_episode: None,
+        misread: false,
         added_unix_secs: 0,
     };
     // Numbered, and the number taken off again: the same movies, moved.
@@ -5561,6 +5788,7 @@ fn unmatched_files_wait_for_the_retry_window() {
             episode_to_rate: None,
             absolute_page: None,
             native_episode: None,
+            misread: false,
             added_unix_secs: 0,
         },
     );
@@ -5593,6 +5821,7 @@ fn missing_library_folder_is_reported_and_nothing_is_scanned() {
             episode_to_rate: None,
             absolute_page: None,
             native_episode: None,
+            misread: false,
             added_unix_secs: 0,
         },
     );
@@ -6413,6 +6642,7 @@ fn a_shared_extension_is_a_video_only_when_its_first_bytes_say_so() {
             episode_to_rate: None,
             absolute_page: None,
             native_episode: None,
+            misread: false,
             added_unix_secs: 0,
         },
     );
@@ -6643,7 +6873,7 @@ fn id3_recordings_survive_delete_even_with_an_old_single_file_catalogue() {
     let scan = || scan_directory(request(&root, ScanSnapshot::new()), |_| {});
     let mut catalog = AxonDirectoryCatalog::default();
     catalog.entries.extend(scan().resolved);
-    let stale = deletion::plan(&catalog, selected, "Recycle Bin").unwrap();
+    let stale = deletion::plan(&catalog, selected).unwrap();
     assert_eq!(stale.folders.len(), 1);
     let folder = root.join(&stale.folders[0]);
     let check_folder = |reason| {
@@ -6675,7 +6905,7 @@ fn id3_recordings_survive_delete_even_with_an_old_single_file_catalogue() {
         let mut current = AxonDirectoryCatalog::default();
         current.entries.extend(scan().resolved);
         assert!(current.entries.contains_key(other), "tag size {start}");
-        let plan = deletion::plan(&current, selected, "Recycle Bin").unwrap();
+        let plan = deletion::plan(&current, selected).unwrap();
         assert_eq!(plan.keys, [selected]);
         assert!(plan.folders.is_empty());
         check_folder(KeptBecause::AnotherVideo);
@@ -6950,6 +7180,7 @@ fn corrected_clock_does_not_spend_a_lookup_on_every_scan() {
         episode_to_rate: None,
         absolute_page: None,
         native_episode: None,
+        misread: false,
         added_unix_secs: 0,
     };
     for provider in 0..3 {
@@ -6972,4 +7203,478 @@ fn corrected_clock_does_not_spend_a_lookup_on_every_scan() {
         row.last_lookup_unix_secs = 0;
         assert!(looked_up_again(&row, true, asking));
     }
+}
+
+fn tmdb_alone(base: &str) -> Lookup {
+    use crate::Core::{omdb::OmdbClient, tmdb::TmdbClient, tvdb::TvdbClient};
+    Lookup::with_clients(
+        OmdbClient::with_endpoint(String::new(), None, format!("{base}/"), true),
+        TvdbClient::with_endpoint(TvdbCredentials::default(), None, format!("{base}/v4"), true),
+        TmdbClient::with_endpoint(TmdbToken::new("token"), None, format!("{base}/3"), true),
+    )
+}
+
+/// TMDB's answers about the two films called The Thing. A search with a year finds that year's.
+fn the_things() -> Vec<(&'static str, &'static str, u16, String)> {
+    let hit = |id: u32, date: &str| {
+        format!(r#"{{"id":{id},"title":"The Thing","release_date":"{date}"}}"#)
+    };
+    let (old, new) = (hit(1091, "1982-06-25"), hit(60935, "2011-10-12"));
+    let film = |id: u32, date: &str, imdb: &str| {
+        format!(
+            r#"{{"id":{id},"title":"The Thing","release_date":"{date}","imdb_id":"{imdb}","runtime":100,"genres":[{{"name":"Horror"}}]}}"#
+        )
+    };
+    let found = |hits: &str| format!(r#"{{"results":[{hits}]}}"#);
+    vec![
+        (
+            "GET",
+            "/3/movie/1091/credits",
+            200,
+            r#"{"id":1091,"crew":[]}"#.into(),
+        ),
+        (
+            "GET",
+            "/3/movie/60935/credits",
+            200,
+            r#"{"id":60935,"crew":[]}"#.into(),
+        ),
+        (
+            "GET",
+            "/3/movie/1091",
+            200,
+            film(1091, "1982-06-25", "tt0084787"),
+        ),
+        (
+            "GET",
+            "/3/movie/60935",
+            200,
+            film(60935, "2011-10-12", "tt0905372"),
+        ),
+        ("GET", "year=2011", 200, found(&new)),
+        ("GET", "year=2001", 200, found("")),
+        (
+            "GET",
+            "/3/search/movie",
+            200,
+            found(&format!("{old},{new}")),
+        ),
+    ]
+}
+
+fn the_first_thing(path: &Path, looked_up: u64) -> AxonCatalogRecord {
+    let mut row = crate::Core::fixtures::movie("The Thing", "1982", "8.2", true);
+    let AxonCatalogRecord::Movie {
+        imdb_id,
+        imdb_url,
+        tmdb_id,
+        last_lookup_unix_secs,
+        ..
+    } = &mut row
+    else {
+        unreachable!()
+    };
+    *imdb_id = "tt0084787".into();
+    *imdb_url = "https://www.imdb.com/title/tt0084787/".into();
+    *tmdb_id = "1091".into();
+    *last_lookup_unix_secs = looked_up;
+    row.set_raw_filename(file_name_of(path));
+    row.set_file_path(path.display().to_string());
+    row.set_fingerprint(compute_fingerprint(path).unwrap());
+    row
+}
+
+fn tmdb_scan(
+    dir: &Path,
+    catalog: &AxonDirectoryCatalog,
+    now: u64,
+    routes: Vec<(&'static str, &'static str, u16, String)>,
+) -> (ScanResult, Vec<String>) {
+    let (base, seen) = test_server::serve(routes);
+    let mut req = request(dir, snapshot_of(catalog));
+    req.tmdb = TmdbToken::new("token");
+    req.now = now;
+    let result = scan_with(req, tmdb_alone(&base), |_| {});
+    let asked = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.target.clone())
+        .collect();
+    (result, asked)
+}
+
+#[test]
+fn a_remake_is_found_by_the_year_of_its_folder() {
+    for (film, episode, id, year) in [
+        ("The Thing (2011)/The Thing.mkv", None, 60935, 2011),
+        ("The Thing/The.Thing.1080p.mkv", None, 1091, 1982),
+        // The show began in 2011. That says nothing about the film beside its episodes.
+        (
+            "The Thing (2011)/The Thing.mkv",
+            Some("The Thing (2011)/Season 1/The Thing S01E01.mkv"),
+            1091,
+            1982,
+        ),
+        // An extra is no episode of a show called The Thing.
+        (
+            "The Thing (2011)/The Thing.mkv",
+            Some("The Thing (2011)/Making Of/Episode 1.mkv"),
+            60935,
+            2011,
+        ),
+    ] {
+        let dir = scratch_dir("folder-year");
+        touch(&dir, film, 51);
+        if let Some(episode) = episode {
+            touch(&dir, episode, 52);
+        }
+        let mut routes = the_things();
+        routes.push(("GET", "/3/search/tv", 200, r#"{"results":[]}"#.into()));
+        let (scan, asked) = tmdb_scan(&dir, &Default::default(), 1_800_000_000, routes);
+        let (_, row) = scan.resolved.iter().find(|(key, _)| key == film).unwrap();
+        assert_eq!(
+            row.movie_tmdb_id(),
+            Some(id),
+            "{film} {episode:?} {asked:?}"
+        );
+        assert_eq!(row.start_year_num(), year);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_film_matched_without_its_folders_year_is_checked_again_and_keeps_its_history() {
+    const NOW: u64 = 1_800_000_000;
+    let dir = scratch_dir("folder-year-again");
+    let key = "The Thing (2011)/The Thing.mkv";
+    let path = touch(&dir, key, 51);
+    let catalog = |row| AxonDirectoryCatalog {
+        library_root: dir.to_string_lossy().into_owned(),
+        entries: BTreeMap::from([(key.to_owned(), row)]),
+        ..Default::default()
+    };
+    for looked_up in [0, NAMES_SINCE - 1, NOW - UNMATCHED_RETRY_SECS] {
+        let mut library = catalog(the_first_thing(&path, looked_up));
+        let (scan, asked) = tmdb_scan(&dir, &library, NOW, the_things());
+        assert!(asked[0].contains("year=2011"), "{asked:?}");
+        merge::apply_scan_result(&mut library, &scan);
+        let row = &library.entries[key];
+        assert_eq!(row.movie_tmdb_id(), Some(60935));
+        assert_eq!(row.start_year_num(), 2011);
+        assert!(row.is_watched());
+        // Now the match agrees with the folder and is left alone.
+        let (scan, asked) = tmdb_scan(&dir, &library, NOW + 1, the_things());
+        assert!(asked.is_empty() && scan.cached_count == 1, "{asked:?}");
+    }
+    // A match chosen by hand, and one that was checked a moment ago, stay without a request.
+    let mut chosen = the_first_thing(&path, 0);
+    chosen.set_manual_match(true);
+    for row in [chosen, the_first_thing(&path, NOW - 1)] {
+        let (_, asked) = tmdb_scan(&dir, &catalog(row), NOW, the_things());
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_match_stays_when_no_film_of_the_folders_year_is_known() {
+    const NOW: u64 = 1_800_000_000;
+    let dir = scratch_dir("folder-year-unknown");
+    let key = "The Thing (2001)/The Thing.mkv";
+    let path = touch(&dir, key, 52);
+    let mut library = AxonDirectoryCatalog {
+        library_root: dir.to_string_lossy().into_owned(),
+        entries: BTreeMap::from([(key.to_owned(), the_first_thing(&path, 7))]),
+        ..Default::default()
+    };
+    let (scan, asked) = tmdb_scan(&dir, &library, NOW, the_things());
+    assert!(!asked.is_empty());
+    let changed = merge::apply_scan_result(&mut library, &scan);
+    let row = &library.entries[key];
+    assert_eq!(row.movie_tmdb_id(), Some(1091));
+    assert_eq!(row.last_lookup_unix_secs(), NOW);
+    assert!(changed.edits.keys.contains(key), "the date has to be saved");
+    let (_, asked) = tmdb_scan(&dir, &library, NOW + 3600, the_things());
+    assert!(asked.is_empty(), "{asked:?}");
+    let (_, asked) = tmdb_scan(&dir, &library, NOW + UNMATCHED_RETRY_SECS, the_things());
+    assert!(!asked.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// TMDB's answers about the show called Meadow, whose second season has five episodes.
+fn the_meadow() -> Vec<(&'static str, &'static str, u16, String)> {
+    let row = |n: u32| {
+        format!(
+            r#"{{"id":{},"episode_number":{n},"name":"Part {n}","air_date":"2024-03-{:02}"}}"#,
+            200 + n,
+            10 + n
+        )
+    };
+    let rows: Vec<String> = (1..=5).map(row).collect();
+    let mut routes = vec![
+        (
+            "GET",
+            "/3/search/tv",
+            200,
+            r#"{"results":[{"id":77,"name":"Meadow","first_air_date":"2023-01-01"}]}"#.to_string(),
+        ),
+        (
+            "GET",
+            "/3/tv/77?append_to_response=external_ids",
+            200,
+            r#"{"id":77,"name":"Meadow","first_air_date":"2023-01-01","seasons":[
+                {"season_number":1,"episode_count":0,"air_date":"2023-01-01"},
+                {"season_number":2,"episode_count":5,"air_date":"2024-03-11"}]}"#
+                .to_string(),
+        ),
+        (
+            "GET",
+            "/3/tv/77/season/2",
+            200,
+            format!(r#"{{"episodes":[{}]}}"#, rows.join(",")),
+        ),
+    ];
+    // The search for a film finds nothing, however often it is asked.
+    for _ in 0..4 {
+        routes.push((
+            "GET",
+            "/3/search/movie",
+            200,
+            r#"{"results":[]}"#.to_string(),
+        ));
+    }
+    routes
+}
+
+#[test]
+fn a_number_that_holds_its_season_is_read_with_the_files_beside_it() {
+    let dir = scratch_dir("split-numbers");
+    touch(&dir, "Old/Season 2/201 - One.mkv", 1);
+    touch(&dir, "Old/Season 2/205 - Five.mkv", 2);
+    touch(&dir, "Old/Season 2/Extras/01 - Bonus.mkv", 3);
+    touch(&dir, "Long/Season 2/205.mkv", 4);
+    for number in [1, 99, 100, 204, 206] {
+        touch(&dir, &format!("Long/Season 2/{number:03}.mkv"), 5);
+    }
+    let result = scan_directory(request(&dir, ScanSnapshot::new()), |_| {});
+    let numbers: Vec<_> = result
+        .resolved
+        .iter()
+        .map(|(key, row)| (key.as_str(), row.episode_numbers().unwrap().1))
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            ("Long/Season 2/001.mkv", 1),
+            ("Long/Season 2/099.mkv", 99),
+            ("Long/Season 2/100.mkv", 100),
+            ("Long/Season 2/204.mkv", 204),
+            ("Long/Season 2/205.mkv", 205),
+            ("Long/Season 2/206.mkv", 206),
+            ("Old/Season 2/201 - One.mkv", 1),
+            ("Old/Season 2/205 - Five.mkv", 5),
+        ]
+    );
+    // Fix Match goes by what the scan read.
+    let mut library = AxonDirectoryCatalog::default();
+    merge::apply_scan_result(&mut library, &result);
+    for (key, number) in [
+        ("Long/Season 2/205.mkv", 205),
+        ("Old/Season 2/205 - Five.mkv", 5),
+    ] {
+        let (_, files) = crate::Core::rematch::Selection::capture(&library, key).into_work();
+        let read = files[key].lookup_input(&models::library_path(&dir, key), &dir);
+        assert_eq!(
+            (read.season, read.episode),
+            (Some(2), Some(number)),
+            "{key}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn matches_from_before_a_name_was_read_in_full_are_looked_up_again() {
+    const NOW: u64 = 1_800_000_000;
+    let film = |path: &Path, last| {
+        let mut row = the_first_thing(path, last);
+        row.set_fingerprint(compute_fingerprint(path).unwrap());
+        row
+    };
+    for (key, position) in [
+        ("Meadow/Meadow - 02 - Title.mkv", (None, 2)),
+        ("Meadow/Season 2 (1080p)/02 - Title.mkv", (Some(2), 2)),
+        ("Meadow/Meadow.2024.03.12.Title.mkv", (Some(2), 2)),
+    ] {
+        let dir = scratch_dir("read-anew");
+        let path = touch(&dir, key, 51);
+        let library = |row| AxonDirectoryCatalog {
+            library_root: dir.to_string_lossy().into_owned(),
+            entries: BTreeMap::from([(key.to_owned(), row)]),
+            ..Default::default()
+        };
+        let mut saved = library(film(&path, 7));
+        let (scan, asked) = tmdb_scan(&dir, &saved, NOW, the_meadow());
+        merge::apply_scan_result(&mut saved, &scan);
+        let row = &saved.entries[key];
+        assert_eq!(row.episode_numbers(), Some(position), "{key} {asked:?}");
+        assert!(row.has_match() && row.is_watched(), "{key}");
+        // It agrees with its name now.
+        let (scan, asked) = tmdb_scan(&dir, &saved, NOW + 1, the_meadow());
+        assert!(
+            asked.is_empty() && scan.cached_count == 1,
+            "{key} {asked:?}"
+        );
+        // A match chosen by hand stays, and so does one that no service can replace.
+        let mut chosen = film(&path, 7);
+        chosen.set_manual_match(true);
+        let (_, asked) = tmdb_scan(&dir, &library(chosen), NOW, the_meadow());
+        assert!(asked.is_empty(), "{key} {asked:?}");
+        let mut saved = library(film(&path, 7));
+        let nothing = || vec![("GET", "/3/search/tv", 200, r#"{"results":[]}"#.to_string())];
+        let (scan, asked) = tmdb_scan(&dir, &saved, NOW, nothing());
+        assert!(!asked.is_empty());
+        merge::apply_scan_result(&mut saved, &scan);
+        assert_eq!(saved.entries[key].movie_tmdb_id(), Some(1091), "{key}");
+        let (_, asked) = tmdb_scan(&dir, &saved, NOW + 3600, nothing());
+        assert!(asked.is_empty(), "{key} {asked:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_episode_matched_under_a_number_with_its_season_in_it_is_looked_up_once() {
+    const NOW: u64 = 1_800_000_000;
+    let dir = scratch_dir("split-again");
+    let key = "Meadow/Season 2/202 - Title.mkv";
+    let path = touch(&dir, key, 51);
+    let mut row = crate::Core::fixtures::episode("", "2023", 2, 202);
+    if let AxonCatalogRecord::TvSeriesEpisode {
+        show_name,
+        series_tmdb_id,
+        last_lookup_unix_secs,
+        ..
+    } = &mut row
+    {
+        *show_name = "Meadow".into();
+        *series_tmdb_id = "77".into();
+        *last_lookup_unix_secs = 7;
+    }
+    row.set_raw_filename(file_name_of(&path));
+    row.set_file_path(path.display().to_string());
+    row.set_fingerprint(compute_fingerprint(&path).unwrap());
+    row.set_watched(true);
+    let mut library = AxonDirectoryCatalog {
+        library_root: dir.to_string_lossy().into_owned(),
+        entries: BTreeMap::from([(key.to_owned(), row.clone())]),
+        ..Default::default()
+    };
+    let (scan, _) = tmdb_scan(&dir, &library, NOW, the_meadow());
+    merge::apply_scan_result(&mut library, &scan);
+    let found = &library.entries[key];
+    assert_eq!(found.episode_numbers(), Some((Some(2), 2)));
+    assert!(
+        matches!(found, AxonCatalogRecord::TvSeriesEpisode { episode_tmdb_id, .. }
+        if episode_tmdb_id == "202")
+    );
+    assert!(found.is_watched());
+
+    // Beside episode 1 it is number 202, and one look is enough.
+    touch(&dir, "Meadow/Season 2/001.mkv", 52);
+    library.entries.insert(key.to_owned(), row);
+    for (now, asks) in [(NOW, true), (NOW + 2 * UNMATCHED_RETRY_SECS, false)] {
+        let mut req = request(&dir, snapshot_of(&library));
+        req.now = now;
+        let due = req.snapshot[key].misread;
+        assert_eq!(due, asks);
+        let (scan, _) = tmdb_scan(&dir, &library, now, the_meadow());
+        merge::apply_scan_result(&mut library, &scan);
+        assert_eq!(library.entries[key].episode_numbers(), Some((Some(2), 202)));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_daily_show_waits_as_a_show_until_its_day_is_known() {
+    const NOW: u64 = 1_800_000_000;
+    let dir = scratch_dir("daily");
+    let keys = [
+        "Meadow/Meadow.2024.03.12.Title.mkv",
+        "Meadow/Meadow.2024.03.20.Later.mkv",
+    ];
+    for (size, key) in (51..).zip(keys) {
+        touch(&dir, key, size);
+    }
+    let mut library = AxonDirectoryCatalog {
+        library_root: dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    // Without a key the two are one show, in the order of their days.
+    let result = scan_directory(request(&dir, ScanSnapshot::new()), |_| {});
+    merge::apply_scan_result(&mut library, &result);
+    library.reindex_series();
+    let days: Vec<_> = keys
+        .iter()
+        .map(|key| library.entries[*key].episode_numbers().unwrap())
+        .collect();
+    assert_eq!(days, [(None, 20240312), (None, 20240320)]);
+    let groups: BTreeSet<_> = library
+        .entries
+        .values()
+        .map(|row| library.series_links.key(row))
+        .collect();
+    assert_eq!(groups.len(), 1);
+    let row = library.entries.get_mut(keys[0]).unwrap();
+    row.set_watched(true);
+    row.set_shelf_genre("Comedy".into());
+
+    let (scan, _) = tmdb_scan(&dir, &library, NOW, the_meadow());
+    merge::apply_scan_result(&mut library, &scan);
+    let known = &library.entries[keys[0]];
+    assert_eq!(known.episode_numbers(), Some((Some(2), 2)));
+    assert!(known.is_watched() && known.shelf_genre() == "Comedy");
+    let unknown = &library.entries[keys[1]];
+    assert!(!unknown.has_match());
+    assert_eq!(unknown.episode_numbers(), Some((None, 20240320)));
+    // The unknown day is asked about again after a week, as any title is.
+    let (_, asked) = tmdb_scan(&dir, &library, NOW + 60, the_meadow());
+    assert!(asked.is_empty(), "{asked:?}");
+    let (_, asked) = tmdb_scan(&dir, &library, NOW + UNMATCHED_RETRY_SECS, the_meadow());
+    assert!(!asked.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_show_called_extras_is_scanned_and_extras_are_not() {
+    let dir = scratch_dir("extras-show");
+    let show = [
+        "Extras/Extras - S01E01 - Ben Stiller.mkv",
+        "Extras/Season 2/04 - Title.mkv",
+        "Extras/Season 2/Extras.S02E05.mkv",
+    ];
+    for file in show {
+        touch(&dir, file, 1);
+    }
+    for file in [
+        "Arrival (2016)/Extras/Making of.mkv",
+        "Extras/Making of.mkv",
+        "Extras/Season 2/Bloopers.mkv",
+    ] {
+        touch(&dir, file, 2);
+    }
+    let result = scan_directory(request(&dir, ScanSnapshot::new()), |_| {});
+    let found: Vec<_> = result
+        .resolved
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert_eq!(found, show);
+    for (_, row) in &result.resolved {
+        assert!(
+            matches!(row, AxonCatalogRecord::TvSeriesEpisode { show_name, .. }
+            if show_name == "Extras")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

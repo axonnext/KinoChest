@@ -17,6 +17,7 @@ use crate::Core::{
     playback::{Launch, launch, video_parent},
     rematch,
     shelf::{self, CoverTarget, cover_target, landing::series_action_target},
+    shell,
 };
 use slint::{ComponentHandle, SharedString};
 use std::path::PathBuf;
@@ -59,7 +60,7 @@ pub(super) fn open_link(ui: &MainWindow, url: &str) {
     }
     let url = url.to_string();
     in_background(ui, Interactive, move || {
-        let result = open::that_detached(&url);
+        let result = shell::open_page(&url);
         move |ui: &MainWindow| {
             if let Err(err) = result {
                 set_status(ui, format!("Could not open the browser: {err}"));
@@ -129,7 +130,7 @@ fn open_folder(ui: &MainWindow, path: PathBuf) {
                 return;
             }
             match launched {
-                Launch::Opened => {}
+                Launch::Opened | Launch::Asked => {}
                 Launch::Missing => set_status(ui, format!("Folder not found: {}", path.display())),
                 Launch::Failed(err) => {
                     set_status(ui, format!("Could not open {}: {err}", path.display()))

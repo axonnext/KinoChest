@@ -4,7 +4,8 @@
 //! independent of the platform's focus colour or the selected theme.
 use super::*;
 use crate::MainWindow::bindings::{
-    BrowseData, CoversData, DetailsData, LibraryData, SeriesData, ShelfCover, ShelfRow, Theme,
+    BrowseData, CoversData, DeleteQuestion, DeletionData, DetailsData, LibraryData, SeriesData,
+    ShelfCover, ShelfRow, Theme,
 };
 use slint::ComponentHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -103,16 +104,23 @@ fn opening_information_keeps_controls_neutral_until_tab_is_pressed() {
         ui.window()
             .dispatch_event(WindowEvent::PointerMoved { position: margin });
         let opening = settle();
-        // Text must not reach the search field behind the open panel, and no
-        // command has the focus yet.
-        for text in ["x".into(), Key::Return.into(), Key::Space.into()] {
-            press(text);
+        // Check ordinary text everywhere. Return and Space have separate
+        // actions on a drop-down and the default button of a confirmation.
+        press("x".into());
+        if matches!(kind, "delete" | "genre") {
+            ui.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(false));
+            ui.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        } else {
+            press(Key::Return.into());
+            press(Key::Space.into());
         }
         assert!(ui.global::<BrowseData>().get_query().is_empty());
-        assert!(if kind == "series" {
-            ui.global::<SeriesData>().get_state().visible
-        } else {
-            ui.global::<DetailsData>().get_state().visible
+        assert!(match kind {
+            "series" => ui.global::<SeriesData>().get_state().visible,
+            "delete" => ui.global::<DeletionData>().get_question().visible,
+            _ => ui.global::<DetailsData>().get_state().visible,
         });
         let after_typing = settle();
         press(Key::Tab.into());
@@ -120,10 +128,15 @@ fn opening_information_keeps_controls_neutral_until_tab_is_pressed() {
         click(margin.x, margin.y);
         let neutral = settle();
         // Compare the opaque interior, excluding background hover animation.
+        let (x_pad, top, bottom) = if kind == "delete" {
+            (246, 206, 554)
+        } else {
+            (26, 66, H - 66)
+        };
         let changed = |other: &[slint::Rgb8Pixel]| {
-            (66..H - 66)
+            (top..bottom)
                 .map(|y| {
-                    let span = y * W + 26..(y + 1) * W - 26;
+                    let span = y * W + x_pad..(y + 1) * W - x_pad;
                     neutral[span.clone()]
                         .iter()
                         .zip(&other[span])
@@ -142,6 +155,20 @@ fn opening_information_keeps_controls_neutral_until_tab_is_pressed() {
     };
     let details = ui.global::<DetailsData>();
     let series = ui.global::<SeriesData>();
+    let chosen = Rc::new(std::cell::Cell::new(-1));
+    let selected = Rc::clone(&chosen);
+    details.on_shelf_chosen(move |_, index| selected.set(index));
+    let delete = ui.global::<DeletionData>();
+    let proceed = Rc::new(std::cell::Cell::new(false));
+    let confirmed = Rc::clone(&proceed);
+    delete.on_proceed(move || confirmed.set(true));
+    let weak = ui.as_weak();
+    delete.on_abort(move || {
+        weak.upgrade()
+            .unwrap()
+            .global::<DeletionData>()
+            .set_question(DeleteQuestion::default());
+    });
     for dark in [true, false] {
         ui.global::<Theme>().invoke_apply(dark);
         render();
@@ -153,6 +180,42 @@ fn opening_information_keeps_controls_neutral_until_tab_is_pressed() {
             render();
             if key == "film" {
                 assert!(details.get_state().visible);
+                check("movie");
+
+                // Select the second genre, close the list, and compare the
+                // selector with the same choice after clicking the margin.
+                chosen.set(-1);
+                click(130., 532.);
+                render();
+                click(130., 575.);
+                render();
+                assert_eq!(chosen.get(), 1, "genre selection failed");
+                check("genre");
+
+                // Abort remains the safe default before keyboard navigation.
+                // These callbacks change only test state, with no file I/O.
+                let ask = || {
+                    delete.set_question(DeleteQuestion {
+                        visible: true,
+                        question: "Delete this movie?".into(),
+                        title: "Winter Express".into(),
+                        ..Default::default()
+                    });
+                    render();
+                };
+                ask();
+                check("delete");
+                let abort = place_of(&ui, "Abort").center();
+                click(abort.x, abort.y);
+                render();
+                assert!(!delete.get_question().visible);
+                for key in [Key::Return, Key::Space, Key::Escape] {
+                    ask();
+                    press(key.into());
+                    render();
+                    assert!(!delete.get_question().visible, "Abort should close Delete");
+                }
+                assert!(!proceed.get(), "Proceed must never be the default");
                 check("movie");
                 // Esc does what Close does.
                 if dark {

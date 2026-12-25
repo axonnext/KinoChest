@@ -138,6 +138,28 @@ pub(crate) fn merge_available_files(
     result: &ScanResult,
     confirmed: bool,
 ) -> MergeSummary {
+    let mut dropped = 0;
+    if result.without_numbers {
+        dropped = models::drop_file_numbers(
+            catalog
+                .entries
+                .values_mut()
+                .chain(missing.values_mut())
+                .chain(extras.values_mut()),
+        );
+    }
+    let mut summary = merge_observed_files(catalog, missing, extras, result, confirmed);
+    summary.refreshed += dropped;
+    summary
+}
+
+fn merge_observed_files(
+    catalog: &mut AxonDirectoryCatalog,
+    missing: &mut BTreeMap<String, AxonCatalogRecord>,
+    extras: &mut BTreeMap<String, AxonCatalogRecord>,
+    result: &ScanResult,
+    confirmed: bool,
+) -> MergeSummary {
     if missing.is_empty() {
         return merge::apply_reviewed_scan(catalog, result, extras, confirmed);
     }

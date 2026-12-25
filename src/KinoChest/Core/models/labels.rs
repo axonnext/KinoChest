@@ -1,5 +1,6 @@
 //! Titles, sizes and links the way the window shows them.
 use super::*;
+use crate::Core::air_date::AirDate;
 
 /// File sizes in the open library. Keep a partial subtotal distinct from
 /// a measured zero, and retain exact bytes until the last display step.
@@ -184,7 +185,11 @@ fn best_series_page<'a>(
 
 /// Use the same position in the series panel, Episode Info and Review Matches.
 /// A missing season means absolute numbering. Season zero is an actual season.
+/// An episode known by the day it aired has the day for its position, whatever its season.
 pub(crate) fn episode_position(season: Option<u32>, episode: u32) -> String {
+    if let Some(day) = AirDate::from_number(episode) {
+        return day.to_string();
+    }
     match season {
         Some(season) => format!("S{season:02}E{episode:02}"),
         None => format!("Episode {episode}"),
@@ -205,7 +210,7 @@ pub fn episode_display_line(episode_name: &str, season: Option<u32>, episode: u3
     };
     if name.eq_ignore_ascii_case(&position) {
         position
-    } else if season.is_some() {
+    } else if season.is_some() || AirDate::from_number(episode).is_some() {
         format!("{name} · {position}")
     } else {
         format!("{name}: {position}")
@@ -221,10 +226,14 @@ pub(crate) fn known_year_display(year: &str) -> bool {
 /// (home videos and other unmatched files), rather than `Holiday 2019 ()`.
 pub fn movie_display_title(title: &str, year: &str) -> String {
     let year = year.trim();
-    if !known_year_display(year) {
-        title.to_string()
+    let premiere = shelf::year_number(year);
+    if premiere == 0 {
+        title.to_owned()
     } else {
-        format!("{title} ({year})")
+        // A provider can return both a dated title and a separate year
+        // range. Keep a different year when it belongs to the title.
+        let name = shelf::title_without_year(title, premiere);
+        format!("{name} ({year})")
     }
 }
 

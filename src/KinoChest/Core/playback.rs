@@ -4,6 +4,7 @@ use crate::Core::{
     merge,
     models::{self, AxonDirectoryCatalog, library_path},
     rematch, shelf,
+    shell::{self, Opened},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -13,12 +14,15 @@ use std::{
 /// The result of handing a file or folder to the operating system.
 pub(crate) enum Launch {
     Opened,
+    /// Windows has no program for the file's kind and asks the user to choose one.
+    Asked,
     /// The file (or folder) is not there.
     Missing,
     Failed(String),
 }
 
 /// Opens `path` with its default application. Blocking: call it from [`in_background`].
+/// `Opened` means that a program took it, not only that the request was sent.
 pub(crate) fn launch(path: &Path, is_folder: bool) -> Launch {
     let present = if is_folder {
         path.is_dir()
@@ -28,9 +32,18 @@ pub(crate) fn launch(path: &Path, is_folder: bool) -> Launch {
     if !present {
         return Launch::Missing;
     }
-    match open::that_detached(path) {
-        Ok(()) => Launch::Opened,
-        Err(err) => Launch::Failed(err.to_string()),
+    let sent = if is_folder {
+        shell::open_folder(path).map(|()| Opened::Program)
+    } else {
+        shell::open_file(path)
+    };
+    match sent {
+        Ok(Opened::Program) => Launch::Opened,
+        Ok(Opened::Choice) => Launch::Asked,
+        Err(err) if is_folder => Launch::Failed(err.to_string()),
+        // The file can go while Windows is looking for its program.
+        Err(_) if !path.is_file() => Launch::Missing,
+        Err(err) => Launch::Failed(shell::reason(&err)),
     }
 }
 

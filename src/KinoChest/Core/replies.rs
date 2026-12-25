@@ -8,6 +8,7 @@
 //! character, `\u{1f3ac}`), `\/` is `/`, and `\b` and `\f` are `\u{8}` and `\u{c}`. A byte-order
 //! mark before a reply is passed over.
 
+use crate::Core::air_date::{last_day, leap_year};
 use serde::de::DeserializeOwned;
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -34,6 +35,33 @@ pub(crate) fn metadata_client(
         builder = builder.no_proxy();
     }
     builder.build().ok()
+}
+
+/// The failures of a service since its last answer, while it is asked about one title after
+/// another. Three in a row mean that it cannot be reached now. That takes more than one title:
+/// a service can also stumble over a single title every time, and the others must not wait for
+/// that one.
+#[derive(Debug, Default)]
+pub(crate) struct Failures(Vec<String>);
+
+impl Failures {
+    const IN_A_ROW: usize = 3;
+
+    /// The service answered.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The service failed when asked about `title`. Returns whether to stop asking it.
+    pub(crate) fn add(&mut self, title: &str) -> bool {
+        self.0.push(title.to_owned());
+        self.0.len() >= Self::IN_A_ROW && self.0.iter().any(|failed| failed != title)
+    }
+
+    /// Whether the service has failed three times in a row, each time about `title`.
+    pub(crate) fn only_about(&self, title: &str) -> bool {
+        self.0.len() >= Self::IN_A_ROW && self.0.iter().all(|failed| failed == title)
+    }
 }
 
 /// The latest cooldown for this provider, shared by workers that use its production endpoint.
@@ -134,18 +162,9 @@ fn date_parts(day: &str, month: &str, year: &str) -> Option<(u32, u32, u32)> {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let month = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(month))? as u32 + 1;
-    let last = match month {
-        2 if leap_year(year) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
+    let last = last_day(year, month);
     let day = day.parse::<u32>().ok().filter(|d| (1..=last).contains(d))?;
     Some((year, month, day))
-}
-
-fn leap_year(year: u32) -> bool {
-    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 pub(crate) fn omdb_air_date(value: &str) -> Option<String> {
@@ -377,6 +396,23 @@ mod tests {
 
     fn read_a(reply: &str) -> String {
         read::<Text>(reply).unwrap().a
+    }
+
+    #[test]
+    fn a_service_is_given_up_only_when_different_titles_fail_in_a_row() {
+        let mut failures = Failures::default();
+        for _ in 0..5 {
+            assert!(
+                !failures.add("one"),
+                "one title alone never stops the asking"
+            );
+        }
+        assert!(failures.only_about("one") && !failures.only_about("two"));
+        assert!(failures.add("two"), "a second title that fails settles it");
+        failures.clear();
+        assert!(!failures.only_about("one"));
+        assert!(!failures.add("one") && !failures.add("two"));
+        assert!(failures.add("one"));
     }
 
     #[test]

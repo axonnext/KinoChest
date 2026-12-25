@@ -207,7 +207,7 @@ pub(crate) fn verbatim(full: &[u16]) -> Vec<u16> {
 /// form (see [`verbatim`]) once it is too long for the ordinary one, as the standard library's
 /// own file functions pass a long path.
 #[cfg(windows)]
-pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
     if units.contains(&0) {
@@ -225,12 +225,18 @@ pub(crate) fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(units)
 }
 
-/// Renames `from` over the document `to`. MOVEFILE_WRITE_THROUGH: the rename is on disk before
-/// it returns. Another program can hold the document open for a moment (a virus scanner, the
-/// search indexer, a cloud drive's sync client), so a refusal for access or sharing is tried
-/// again four times, after 50, 100, 200 and 400 ms.
+/// Renames `from` over the document `to`.
 #[cfg(windows)]
 fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, true)
+}
+
+/// Renames `from` to `to`, over a file of that name only if told to `replace` it.
+/// MOVEFILE_WRITE_THROUGH: the rename is on disk before it returns. Another program can hold a
+/// file open for a moment (a virus scanner, the search indexer, a cloud drive's sync client), so
+/// a refusal for access or sharing is tried again four times, after 50, 100, 200 and 400 ms.
+#[cfg(windows)]
+pub(crate) fn move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
@@ -238,11 +244,12 @@ fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
     const IN_USE: [i32; 3] = [5, 32, 33];
     let (from, to) = (wide_path(from)?, wide_path(to)?);
+    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH.
+    let flags = u32::from(replace) | 8;
     let mut tries = 0;
     loop {
         // SAFETY: both UTF-16 buffers are NUL-terminated and live throughout the call.
-        // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 1 | 8) } != 0 {
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } != 0 {
             return Ok(());
         }
         let err = io::Error::last_os_error();

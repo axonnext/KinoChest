@@ -48,6 +48,9 @@ fn extract(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// The start of the name of a copy's folder. The version and a number follow.
+const COPY: &str = "KinoChest-Help-";
+
 // Only probe names for this build. A folder name is never proof of ownership
 // or of a complete guide. Leave collisions, interrupted writes and old browser
 // links alone and use the next name when the contents cannot be trusted.
@@ -55,7 +58,7 @@ fn fallback_folder(data: &Path) -> io::Result<PathBuf> {
     let version = env!("CARGO_PKG_VERSION");
     let mut slot = 0_u64;
     loop {
-        let path = data.join(format!("KinoChest-Help-{version}-{slot}"));
+        let path = data.join(format!("{COPY}{version}-{slot}"));
         match fs::symlink_metadata(&path) {
             Ok(_) if matches_bundle(&path).unwrap_or(false) => return Ok(path),
             Ok(_) => slot += 1,
@@ -70,6 +73,54 @@ fn fallback_folder(data: &Path) -> io::Result<PathBuf> {
             }
             Err(e) => return Err(e),
         }
+    }
+}
+
+/// The version in the name of a copy's folder: `1.0.9` in `KinoChest-Help-1.0.9-0`.
+fn copied_version(folder: &str) -> Option<&str> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+    let (version, slot) = folder.strip_prefix(COPY)?.rsplit_once('-')?;
+    (digits(slot) && version.split('.').count() == 3 && version.split('.').all(digits))
+        .then_some(version)
+}
+
+/// Removes the copies other versions wrote. A browser can have shown them only before the
+/// update. Nothing but the guide's kinds of file goes, and a folder with anything else in it
+/// stays.
+fn remove_other_versions(data: &Path) {
+    let real = |path: &Path, directory| present(path, directory).unwrap_or(false);
+    let entries = |folder: &Path| -> Vec<PathBuf> {
+        if !real(folder, true) {
+            return Vec::new();
+        }
+        let listed = fs::read_dir(folder).into_iter().flatten().flatten();
+        listed.map(|entry| entry.path()).collect()
+    };
+    for copy in entries(data) {
+        let version = copy.file_name().and_then(|name| name.to_str());
+        if version
+            .and_then(copied_version)
+            .is_none_or(|version| version == env!("CARGO_PKG_VERSION"))
+            || !real(&copy, true)
+        {
+            continue;
+        }
+        let topics = copy.join("Help");
+        let pages = entries(&topics).into_iter().filter(|page| {
+            page.extension()
+                .and_then(|kind| kind.to_str())
+                .is_some_and(|kind| ["css", "html", "js", "png"].contains(&kind))
+        });
+        for file in pages.chain([copy.join(HOME)]) {
+            if real(&file, false) {
+                let _ = fs::remove_file(file);
+            }
+        }
+        // Only an empty folder can go.
+        if real(&topics, true) {
+            let _ = fs::remove_dir(topics);
+        }
+        let _ = fs::remove_dir(copy);
     }
 }
 
@@ -106,7 +157,9 @@ pub(crate) fn home() -> io::Result<PathBuf> {
         .parent()
         .ok_or_else(|| io::Error::other("Missing program folder."))?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    resolve(folder, &mut cache)
+    let home = resolve(folder, &mut cache)?;
+    remove_other_versions(&folder.join("data"));
+    Ok(home)
 }
 
 // Resolve and verify the complete offline guide before opening a topic.
@@ -199,6 +252,87 @@ mod tests {
         assert_eq!(fs::read(&old).unwrap(), changed);
         assert_eq!(fs::read_to_string(note).unwrap(), "keep");
         assert_eq!(fs::read_dir(&data).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copies_that_other_versions_wrote_go_and_everything_else_stays() {
+        let root = test_installation();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        fs::remove_file(root.join(HOME)).unwrap();
+        let current = resolve(&root, &mut None).unwrap();
+        for copy in ["KinoChest-Help-0.9.9-0", "KinoChest-Help-0.9.10-12"] {
+            extract(&data.join(copy)).unwrap();
+        }
+        // An earlier guide can have had pages this one lacks.
+        fs::write(data.join("KinoChest-Help-0.9.9-0/Help/older.html"), "old").unwrap();
+        // Two with a file of the user's own.
+        for copy in ["KinoChest-Help-0.9.8-0", "KinoChest-Help-0.9.8-1"] {
+            extract(&data.join(copy)).unwrap();
+        }
+        let notes = [
+            data.join("KinoChest-Help-0.9.8-0/notes.txt"),
+            data.join("KinoChest-Help-0.9.8-1/Help/notes.txt"),
+        ];
+        for note in &notes {
+            fs::write(note, "keep").unwrap();
+        }
+        // Folders and files that only look alike.
+        let others = [
+            "KinoChest-Help-mine",
+            "KinoChest-Help-0.9.9",
+            "KinoChest-Help-0.9-0",
+            "KinoChest-Help-0.9.x-0",
+            "Backup of KinoChest-Help-0.9.9-0",
+        ];
+        for other in others {
+            fs::create_dir(data.join(other)).unwrap();
+            fs::write(data.join(other).join(HOME), "keep").unwrap();
+        }
+        fs::write(data.join("KinoChest-Help-0.9.7-0"), "a file").unwrap();
+        remove_other_versions(&data);
+        assert!(matches_bundle(current.parent().unwrap()).unwrap());
+        assert!(!data.join("KinoChest-Help-0.9.9-0").exists());
+        assert!(!data.join("KinoChest-Help-0.9.10-12").exists());
+        for note in &notes {
+            assert_eq!(fs::read_to_string(note).unwrap(), "keep");
+        }
+        assert!(!data.join("KinoChest-Help-0.9.8-0").join(HOME).exists());
+        for other in others {
+            assert!(data.join(other).join(HOME).exists(), "{other}");
+        }
+        assert!(data.join("KinoChest-Help-0.9.7-0").is_file());
+        // Without a data folder there is nothing to do.
+        remove_other_versions(&root.join("missing"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_behind_a_link_are_left_alone() {
+        use std::os::unix::fs::symlink;
+        let root = test_installation();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        let elsewhere = root.join("elsewhere");
+        extract(&elsewhere).unwrap();
+        symlink(&elsewhere, data.join("KinoChest-Help-0.9.9-0")).unwrap();
+        let linked = data.join("KinoChest-Help-0.9.9-1");
+        fs::create_dir(&linked).unwrap();
+        symlink(elsewhere.join("Help"), linked.join("Help")).unwrap();
+        symlink(elsewhere.join(HOME), linked.join(HOME)).unwrap();
+        remove_other_versions(&data);
+        assert!(matches_bundle(&elsewhere).unwrap());
+        assert!(data.join("KinoChest-Help-0.9.9-0").is_symlink());
+        assert!(linked.join("Help").is_symlink() && linked.join(HOME).is_symlink());
+        // Nor through a data folder that is a link itself.
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        extract(&real.join("KinoChest-Help-0.9.9-0")).unwrap();
+        symlink(&real, root.join("data-link")).unwrap();
+        remove_other_versions(&root.join("data-link"));
+        assert!(matches_bundle(&real.join("KinoChest-Help-0.9.9-0")).unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 

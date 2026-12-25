@@ -1,8 +1,9 @@
 //! OMDb returns Rotten Tomatoes and Metacritic scores with a movie lookup.
 //! For movies identified without OMDb, a background pass requests scores by
 //! IMDb ID when a library opens, after a scan and after Fix Match. A completed
-//! check can return no scores. A failed request leaves that movie and the
-//! remaining movies for the next pass.
+//! check can return no scores. A failed request leaves that movie for the next
+//! pass, and the pass goes on with the others. It ends when OMDb cannot be
+//! reached, refuses the key or has reached its daily limit.
 
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +14,7 @@ use crate::Core::{
     imdb_data::rating_id,
     models::{AxonCatalogRecord, AxonDirectoryCatalog, ExtendedDetails},
     omdb::{OmdbClient, OmdbError},
+    replies::Failures,
 };
 
 /// A movie to ask OMDb about, with the state that made the request necessary.
@@ -30,9 +32,13 @@ pub struct Asked {
 }
 
 /// Providers can indicate missing data with whitespace or an N/A marker.
-pub(crate) fn missing(value: &str) -> bool {
+pub(crate) fn present(value: &str) -> Option<&str> {
     let value = value.trim();
-    value.is_empty() || value.eq_ignore_ascii_case("N/A")
+    (!value.is_empty() && !value.eq_ignore_ascii_case("N/A")).then_some(value)
+}
+
+pub(crate) fn missing(value: &str) -> bool {
+    present(value).is_none()
 }
 
 /// AXON imports can contain unrecognised scores. Only display a rating the
@@ -129,11 +135,11 @@ pub(crate) fn target(key: &str, record: &AxonCatalogRecord, now: u64) -> Option<
 /// What OMDb answered.
 #[derive(Debug, Default)]
 pub struct Found {
-    /// Each movie OMDb answered for, with its scores (none when OMDb does not know the movie),
-    /// in the order asked.
+    /// Each movie OMDb answered for, with its scores (none when OMDb does not know the movie, or
+    /// contradicts itself about it), in the order asked.
     pub movies: Vec<(Asked, Option<ExtendedDetails>)>,
-    /// Why OMDb stopped answering before the last movie, if it did: the rest are asked at the
-    /// next pass. Never holds the key.
+    /// Why a movie got no answer, if one did not: it is asked about at the next pass, with those
+    /// the pass did not get to. Never holds the key.
     pub stopped: Option<String>,
     /// When OMDb was asked (Unix seconds).
     pub checked: u64,
@@ -191,23 +197,37 @@ fn collect(
         checked: now,
         ..Found::default()
     };
+    let mut failures = Failures::default();
     for asked in wanted {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
         let scores = match client.title_details(&asked.imdb_id) {
             Ok(details) => details,
-            Err(OmdbError::NotFound(_)) => None,
+            Err(OmdbError::NotFound(_) | OmdbError::InvalidRecord(_)) => None,
             Err(err) => {
-                match &err {
-                    OmdbError::Fatal(_) => pause(Duration::from_secs(60 * 60)),
-                    OmdbError::Transient(_) => pause(Duration::from_secs(5 * 60)),
-                    _ => {}
-                }
                 found.stopped = Some(err.to_string());
-                break;
+                let ends = match &err {
+                    OmdbError::Fatal(_) => {
+                        pause(Duration::from_secs(60 * 60));
+                        true
+                    }
+                    OmdbError::Transient(_) => {
+                        let ends = failures.add(&asked.imdb_id);
+                        if ends {
+                            pause(Duration::from_secs(5 * 60));
+                        }
+                        ends
+                    }
+                    _ => true,
+                };
+                if ends {
+                    break;
+                }
+                continue;
             }
         };
+        failures.clear();
         found.movies.push((asked, scores));
     }
     found
@@ -646,6 +666,87 @@ mod tests {
         assert_eq!(
             wanted_at(&catalog, NOW),
             [asked("c.mkv", "tt0000003"), asked("d.mkv", "tt0000004")]
+        );
+    }
+
+    #[test]
+    fn a_movie_that_omdb_calls_something_else_does_not_hold_the_others_up() {
+        let mut catalog = library(vec![
+            ("Band of Brothers/Part 1.mkv", movie("tt0185906", false, 0)),
+            ("Odd.mkv", movie("tt0000001", false, 0)),
+            ("The Matrix (1999).mkv", movie("tt0133093", false, 0)),
+            ("Up (2009).mkv", movie("tt1049413", false, 0)),
+        ]);
+        let (base, seen) = serve(vec![
+            ("GET", "i=tt0185906", 200,
+             r#"{"Title":"Band of Brothers","Type":"series","imdbID":"tt0185906","imdbRating":"9.4","Metascore":"86","Response":"True"}"#.into()),
+            // A page of another title is of no use, and is no outage either.
+            ("GET", "i=tt0000001", 200,
+             r#"{"Title":"Another","Type":"movie","imdbID":"tt0000002","Metascore":"12","Response":"True"}"#.into()),
+            ("GET", "i=tt0133093", 200,
+             r#"{"Title":"The Matrix","Type":"movie","imdbID":"tt0133093","Metascore":"73","Response":"True"}"#.into()),
+            ("GET", "i=tt1049413", 200,
+             r#"{"Title":"Up","Type":"movie","imdbID":"tt1049413","Metascore":"88","Response":"True"}"#.into()),
+        ]);
+        let mut client = OmdbClient::with_endpoint("key".into(), None, format!("{base}/"), true);
+        let found = collect(&mut client, wanted_at(&catalog, NOW), NOW, None, |_| {
+            panic!("nothing failed")
+        });
+        assert!(found.stopped.is_none());
+        assert!(apply(&mut catalog, &found));
+        for (key, score) in [
+            ("Band of Brothers/Part 1.mkv", "86"),
+            ("Odd.mkv", ""),
+            ("The Matrix (1999).mkv", "73"),
+            ("Up (2009).mkv", "88"),
+        ] {
+            assert_eq!(catalog.entries[key].details().metacritic, score, "{key}");
+        }
+        assert!(
+            wanted_at(&catalog, NOW).is_empty(),
+            "none is asked about again"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn one_movie_without_an_answer_waits_alone_but_an_outage_ends_the_pass() {
+        let films = |ids: &[&str]| {
+            library(
+                ids.iter()
+                    .map(|&id| (id, movie(id, false, 0)))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let catalog = films(&["tt0000001", "tt0133093"]);
+        let mut routes = vec![("GET", "i=tt0000001", 500, "{}".into()); 3];
+        routes.push(("GET", "i=tt0133093", 200,
+             r#"{"Title":"The Matrix","Type":"movie","imdbID":"tt0133093","Metascore":"73","Response":"True"}"#.into()));
+        let (base, _server) = serve(routes);
+        let mut client = OmdbClient::with_endpoint("key".into(), None, format!("{base}/"), true);
+        let mut pauses = 0;
+        let found = collect(&mut client, wanted_at(&catalog, NOW), NOW, None, |_| {
+            pauses += 1;
+        });
+        assert_eq!(found.movies.len(), 1);
+        assert_eq!(found.movies[0].0.key, "tt0133093");
+        assert!(found.stopped.is_some_and(|why| why.contains("HTTP 500")));
+        assert_eq!(pauses, 0);
+
+        let catalog = films(&["tt0000001", "tt0000002", "tt0000003", "tt0000004"]);
+        let (base, seen) = serve(vec![("GET", "i=tt000000", 503, "{}".into()); 12]);
+        let mut client = OmdbClient::with_endpoint("key".into(), None, format!("{base}/"), true);
+        let found = collect(&mut client, wanted_at(&catalog, NOW), NOW, None, |delay| {
+            assert_eq!(delay, Duration::from_secs(300));
+            pauses += 1;
+        });
+        assert!(found.movies.is_empty() && found.stopped.is_some());
+        assert_eq!(pauses, 1);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|r| !r.target.contains("tt0000004"))
         );
     }
 

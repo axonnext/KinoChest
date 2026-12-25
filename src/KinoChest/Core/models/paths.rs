@@ -28,6 +28,34 @@ pub(crate) fn ordinary_windows_component(part: &str) -> bool {
     })
 }
 
+/// The ordinary form of a verbatim path: `D:\Films` for `\\?\D:\Films`, and `\\nas\Films` for
+/// `\\?\UNC\nas\Films`. None for a path in another form, or one whose components Win32 would
+/// read differently without the prefix.
+#[cfg(any(windows, test))]
+pub(crate) fn ordinary_windows_path(path: &str) -> Option<String> {
+    use ordinary_windows_component as ordinary;
+    let tail = path.strip_prefix(r"\\?\")?;
+    if tail
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\"))
+    {
+        let share = tail[4..].strip_suffix('\\').unwrap_or(&tail[4..]);
+        return (share.contains('\\') && share.split('\\').all(ordinary))
+            .then(|| format!(r"\\{share}"));
+    }
+    if !matches!(tail.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return None;
+    }
+    let rest = &tail[3..];
+    let same = rest.is_empty()
+        || rest
+            .strip_suffix('\\')
+            .unwrap_or(rest)
+            .split('\\')
+            .all(ordinary);
+    same.then(|| tail.to_owned())
+}
+
 /// Reject an invalid key as a whole. Dropping individual components can silently
 /// turn a bad catalogue entry into a different file or the library directory.
 pub fn valid_library_key(key: &str) -> bool {

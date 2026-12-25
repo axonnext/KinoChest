@@ -367,18 +367,29 @@ export component EpisodeRow inherits VerticalLayout {
                                 text: "No rating";
                             }
                         }
-                        if root.entry.rating-note != "": Text {
+                        if !root.in-season && root.entry.rating-note != "": Text {
                             text: root.entry.rating-note;
                             color: Theme.text-accent;
                             font-size: 12px;
-                            wrap: root.in-season ? no-wrap : word-wrap;
+                            wrap: word-wrap;
                             overflow: elide;
                         }
-                        Text {
-                            text: root.entry.detail;
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            overflow: elide;
+                        HorizontalLayout {
+                            // The rows of a season have one height, so there the note
+                            // shares the filename's line.
+                            if root.in-season && root.entry.rating-note != "": Text {
+                                text: root.entry.rating-note + " · ";
+                                color: Theme.text-accent;
+                                font-size: 11px;
+                                horizontal-stretch: 0;
+                            }
+                            Text {
+                                text: root.entry.detail;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
                         }
                     }
 

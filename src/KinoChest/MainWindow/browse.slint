@@ -1,5 +1,5 @@
 import { HorizontalBox, ProgressIndicator, VerticalBox } from "std-widgets.slint";
-import { Button, ComboBox, LineEdit } from "../Controls/common.slint";
+import { Button, ComboBox, ElidedButton, LineEdit } from "../Controls/common.slint";
 import { ListView } from "../Controls/scrolling.slint";
 import { Theme } from "../Controls/theme.slint";
 import { CoversData, ShelfMetrics, ShelfRowView } from "covers.slint";
@@ -194,9 +194,10 @@ export component BrowsePage inherits VerticalBox {
 
         // Fluent shows its own × only while the field has focus.
         // Keep a single clear target at the same end of the toolbar.
-        if BrowseData.query != "" && !search-field.has-focus: Button {
+        if BrowseData.query != "" && !search-field.has-focus: ElidedButton {
             width: 32px;
             height: 36px;
+            label-margin: 4px;
             text: "×";
             screen-reader-label: "Clear search";
             Tooltip { text: @markdown("Clear search"); }

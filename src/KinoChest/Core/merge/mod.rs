@@ -723,12 +723,13 @@ pub fn apply_scan_result_with_hidden(
                         && !current.fingerprint().is_unknown()
                         && scanner::cached_file(*current.fingerprint(), *record.fingerprint())) =>
             {
-                // An offline rename schedules a later online lookup. A
-                // definitive miss completes that attempt without losing
-                // the match or retrying its new name on every rescan.
+                // An offline rename, or a folder that names another year,
+                // schedules a later online lookup. A definitive miss
+                // completes that attempt without losing the match or
+                // asking again on every rescan.
                 if !current.is_manual_match()
-                    && current.last_lookup_unix_secs() == 0
                     && record.last_lookup_unix_secs() != 0
+                    && record.last_lookup_unix_secs() != current.last_lookup_unix_secs()
                 {
                     set_title_lookup_time(current, record.last_lookup_unix_secs());
                     summary.edits.keys.insert(key.clone());

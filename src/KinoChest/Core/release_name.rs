@@ -9,7 +9,10 @@
 //! 2019, and `2001.A.Space.Odyssey.1968` is `2001 A Space Odyssey` from 1968; a year with another
 //! year straight after it is part of the title too (`Blade.Runner.2049.2017`).
 
-use crate::Core::parser::{VideoExtension, video_extension};
+use crate::Core::{
+    air_date::AirDate,
+    parser::{VideoExtension, video_extension},
+};
 use regex::{Captures, Regex};
 use std::ops::Range;
 use std::path::Path;
@@ -155,7 +158,7 @@ fn show_suffix_position(tail: &str, kind: NameKind) -> bool {
     (kind == NameKind::Folder && tail.is_empty()) || starts_with_marker(tail)
 }
 
-fn starts_with_marker(text: &str) -> bool {
+pub(crate) fn starts_with_marker(text: &str) -> bool {
     [&*SEASON_EPISODE, &*SEASON, &*EPISODE]
         .into_iter()
         .any(|pattern| {
@@ -416,6 +419,190 @@ pub(crate) fn after_air_date(stem: &str) -> &str {
     LEADING_DATE
         .find(stem)
         .map_or(stem, |date| &stem[date.end()..])
+}
+
+/// A day written year first, as a daily show's files are named: `2024.03.15`, `2024-03-15`,
+/// `20240315`.
+static AIR_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    edged(
+        concat!(
+            r"(?:19|20)\d\d(?:\.[01]\d\.[0-3]\d|-[01]\d-[0-3]\d|_[01]\d_[0-3]\d| [01]\d [0-3]\d",
+            r"|(?P<run>[01]\d[0-3]\d))",
+        ),
+        "",
+    )
+});
+
+/// The time of day that a camera or a recorder writes after the date: `14.30.22`, `at 14-30`.
+static TIME_OF_DAY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^[ T._-]*(?:at[ ._]+)?(?:[01]\d|2[0-3])[ ._:h-]?[0-5]\d(?:[ ._:m-]?[0-5]\d)?s?",
+        r"(?:[^\p{L}\p{N}]|$)",
+    ))
+    .expect("valid")
+});
+
+/// A name with the day an episode aired in it.
+pub(crate) struct DatedName<'t> {
+    pub(crate) date: AirDate,
+    pub(crate) before: &'t str,
+    pub(crate) after: &'t str,
+    /// Written with separators, and not as one number.
+    pub(crate) spelt_out: bool,
+}
+
+/// The day in a daily show's file name. `None` for a day in brackets, which only remarks on a
+/// title, and for the time stamp of a recording.
+pub(crate) fn dated_name(stem: &str) -> Option<DatedName<'_>> {
+    let found = words(&AIR_DATE, stem).next()?;
+    let at = word_range(&found);
+    let digits: String = stem[at.clone()]
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let date = AirDate::from_number(digits.parse().ok()?)?;
+    let (before, after) = (&stem[..at.start], &stem[at.end..]);
+    (enclosed(stem, &at).is_none() && !TIME_OF_DAY.is_match(after)).then_some(DatedName {
+        date,
+        before,
+        after,
+        spelt_out: found.name("run").is_none(),
+    })
+}
+
+/// What follows an episode's own code (`Show E05.mkv`), when that is where the reader found the
+/// number.
+pub(crate) fn after_episode_code<'t>(stem: &'t str, parsed: &ReleaseName) -> Option<&'t str> {
+    let text = &stem[leading_end(stem)..];
+    words(&EPISODE, text)
+        .find(|found| found.name("e3").is_some() && number(found, &["e3"]) == parsed.episode)
+        .map(|found| &text[word_range(&found).end..])
+}
+
+/// What follows an episode's number set off by a dash, as anime is named (`Show - 05 (1080p)`,
+/// `Show - 05 - Title`), when that is where the reader found the number. Words right after a
+/// number belong to it (`Studio - 101 Dogs`). A name that ends with its number can also be that
+/// of a film in its series (see [`numbered_name`]), unless a release group stands before it or
+/// the number has four digits. So can one with a single digit, which episodes write with a zero
+/// in front: `Pines of the North - 1 - The First Snow`.
+pub(crate) fn after_dashed_episode<'t>(stem: &'t str, parsed: &ReleaseName) -> Option<&'t str> {
+    let text = &stem[leading_end(stem)..];
+    let found = DASHED_EPISODE
+        .captures_iter(text)
+        .find(|found| !YEAR.is_match(&found["e"]))?;
+    let digits = found.name("e")?;
+    if found.name("of").is_some()
+        || found.name("more").is_some()
+        || number(&found, &["e"]) != parsed.episode
+        || (digits.len() == 4 && digits.as_str() >= "1870")
+    {
+        return None;
+    }
+    let rest = &text[digits.end()..];
+    let rest = match rest.as_bytes() {
+        [b'v' | b'V', b'0'..=b'9', ..] => &rest[2..],
+        _ => rest,
+    };
+    let next = rest.trim_start_matches([' ', '.', '_']);
+    let revised = rest.len() < text.len() - digits.end();
+    let an_episodes = revised || stem.trim_start().starts_with('[');
+    let set_off = if digits.len() == 1 || next.is_empty() {
+        an_episodes || digits.len() == 4
+    } else {
+        next.starts_with(['[', '(', '{', '-', '–', '—']) || starts_with_tag(next)
+    };
+    set_off.then_some(rest)
+}
+
+fn starts_with_tag(text: &str) -> bool {
+    [&*TAGS, &*CAPITAL_TAGS, &*DATE, &*LANGUAGES, &*EDITIONS]
+        .into_iter()
+        .any(|tags| {
+            words(tags, text)
+                .next()
+                .is_some_and(|tag| word_range(&tag).start == 0)
+        })
+}
+
+/// The first number standing by itself in a name that `wanted` accepts, given what is before it,
+/// and what is before and after it. A year, a date or a tag has none.
+pub(crate) fn lone_number(
+    text: &str,
+    wanted: impl Fn(u32, &str) -> bool,
+) -> Option<(u32, &str, &str)> {
+    static LONE: LazyLock<Regex> = LazyLock::new(|| edged(r"\d{1,4}", ""));
+    words(&LONE, text).find_map(|found| {
+        let at = word_range(&found);
+        let number = text[at.clone()].parse().ok()?;
+        let before = &text[..at.start];
+        (!YEAR.is_match(&text[at.clone()])
+            && !in_date_or_tag(text, at.start)
+            && wanted(number, before))
+        .then(|| (number, before, &text[at.end..]))
+    })
+}
+
+/// The season of a folder that has more than the season in its name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FolderSeason {
+    pub(crate) season: u32,
+    /// The show, when the name gives it too, and its year: `Show (2011) Season 1`.
+    pub(crate) show: Option<(String, Option<u32>)>,
+}
+
+/// Season folders as they are downloaded or labelled: `Season 1 (1080p)`, `Season 1 (2011)`,
+/// `Season 1 - Subtitle`, `Show Season 1`, `Show.S01.1080p.WEB-DL`. Not the folder of a single
+/// episode or of several seasons, nor of a season's extras or one of its discs, whose files are
+/// numbered anew.
+pub(crate) fn longer_season_folder(name: &str) -> Option<FolderSeason> {
+    static ANOTHER_COUNT: LazyLock<Regex> = LazyLock::new(|| {
+        edged(
+            concat!(
+                r"extras?|bonus|specials?|featurettes?|trailers?|teasers?|samples?|deleted",
+                r"|interviews?|scenes|making|bloopers|outtakes|ovas?|oads?|subs|subtitles",
+                r"|soundtracks?|ost|dis[ck]s?[ ._-]?\d*|cds?[ ._-]?\d*|dvd[ ._-]?\d{1,2}",
+                r"|d\d{1,2}|vol(?:umes?)?[ ._-]?\d*",
+            ),
+            "(?i)",
+        )
+    });
+    let name = name.trim();
+    let named = read_folder(name);
+    let season = named.season?;
+    if named.episode.is_some() || explicit_season_episode(name).is_some() {
+        return None;
+    }
+    let text = &name[leading_end(name)..];
+    let found = words(&SEASON, text).find(|found| {
+        found.name("more").is_none()
+            && found.name("more2").is_none()
+            && number(found, &["s", "s3", "s2", "s4", "s5"]) == Some(season)
+    })?;
+    let at = word_range(&found);
+    let after = &text[at.end..];
+    if ANOTHER_COUNT.is_match(after) {
+        return None;
+    }
+    let title = named.title.trim();
+    let labelled = ["", "Complete", "The Complete"]
+        .iter()
+        .any(|none| title.eq_ignore_ascii_case(none));
+    if !labelled && !starts_with_marker(title) {
+        let year = named.year.filter(|year| {
+            words(&YEAR, &text[..at.start])
+                .any(|found| text[word_range(&found)] == *year.to_string())
+        });
+        return Some(FolderSeason {
+            season,
+            show: Some((title.to_owned(), year)),
+        });
+    }
+    // Without the show's name, words may follow only as a subtitle.
+    let rest = after.trim_start_matches([' ', '.', '_']);
+    (rest.is_empty()
+        || rest.starts_with(['(', '[', '{', '-', '–', '—', ':'])
+        || starts_with_tag(rest))
+    .then_some(FolderSeason { season, show: None })
 }
 
 /// A bare number can belong to the show ("21 Jump Street E07"). Require
@@ -800,12 +987,17 @@ pub fn read(name: &str) -> ReleaseName {
     }
 }
 
-fn read_name(name: &str, kind: NameKind) -> ReleaseName {
-    let start = LEADING
+/// Where a name's title begins: after the group or the site it starts with.
+fn leading_end(name: &str) -> usize {
+    LEADING
         .find(name)
         .map(|leading| leading.end())
         .filter(|&end| end < name.len())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+fn read_name(name: &str, kind: NameKind) -> ReleaseName {
+    let start = leading_end(name);
     let mut text = &name[start..];
 
     let mut year = None;

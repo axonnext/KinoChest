@@ -268,26 +268,28 @@ fn reject_drive(ui: &MainWindow) {
 /// A routine background ratings check can run alongside a scan, but an
 /// interactive search would discard its results if a scan were in progress.
 pub(super) fn request_rescan(ui: &MainWindow, adding: bool) {
-    let rc = app();
-    let mut st = rc.borrow_mut();
-    let matching = imdb_search::busy(&st);
-    let notice = defer_rescan(matching, &mut st.scan.again);
-    drop(st);
-    if let Some(text) = notice {
+    let put_off = put_off_rescan(&mut app().borrow_mut());
+    if let Some(text) = put_off {
         report_end(ui, adding, "Rescan queued.", Vec::new(), text);
     } else {
         start_scan(ui, adding);
     }
 }
 
-fn defer_rescan(matching: bool, queued: &mut bool) -> Option<&'static str> {
-    if !matching {
+/// Queues a rescan behind work whose result it would make useless, and says so: a running
+/// search, an open match review, or an import. `None` when a scan can start at once.
+pub(super) fn put_off_rescan(st: &mut AppState) -> Option<&'static str> {
+    let queued = if imdb_search::busy(st) {
+        "Rescan queued. It will start after the IMDb search and any match review."
+    } else if st.catalogue_task == Some(CatalogueTask::Import) {
+        "Rescan queued. It will start after the import."
+    } else {
         return None;
-    }
-    Some(if std::mem::replace(queued, true) {
+    };
+    Some(if std::mem::replace(&mut st.scan.again, true) {
         "A rescan is already queued for this library."
     } else {
-        "Rescan queued. It will start after the IMDb search and any match review."
+        queued
     })
 }
 
@@ -409,7 +411,7 @@ fn scan_with_root(ui: &MainWindow, adding: bool, reconnect: Option<String>) {
                 && !expected_root.is_empty()
                 && let Some(identity) = before
                     .as_ref()
-                    .filter(|id| id.as_str() != expected_root.as_str())
+                    .filter(|id| !media_identity::same_root(&expected_root, id))
                     .cloned()
             {
                 // No lookup or catalogue mutation takes place on a different drive
@@ -462,7 +464,10 @@ fn scan_with_root(ui: &MainWindow, adding: bool, reconnect: Option<String>) {
             }
             let expected_root = reconnect.unwrap_or(expected_root);
             let known = !expected_root.is_empty();
-            let wrong_volume = known && before.as_ref() != Some(&expected_root);
+            let wrong_volume = known
+                && !before
+                    .as_ref()
+                    .is_some_and(|now| media_identity::same_root(&expected_root, now));
             let mut result = if wrong_volume {
                 ScanResult {
                     folder: folder.clone(),
@@ -839,8 +844,10 @@ fn review_paths(scan: &ScanResult, missing: &[String]) -> Vec<String> {
 /// Switching a saved identity always requires a completed scan, even when
 /// the old catalogue happens to have no videos in it.
 fn partial_scan_allowed(stored: &str, observed: Option<&str>, has_videos: bool) -> bool {
-    observed
-        .is_some_and(|id| !id.is_empty() && (stored == id || (stored.is_empty() && !has_videos)))
+    observed.is_some_and(|id| {
+        !id.is_empty()
+            && (media_identity::same_root(stored, id) || (stored.is_empty() && !has_videos))
+    })
 }
 
 /// Merges a finished scan into the catalog and shows how it went: in the Scan popup when
@@ -884,8 +891,9 @@ fn finish_scan(
         let has_videos = !st.catalog.entries.is_empty()
             || !st.hidden_extras.is_empty()
             || !st.missing_videos.is_empty();
-        let unverified = root_identity.is_none()
-            || root_identity.as_deref() != Some(st.catalog.root_identity.as_str());
+        let unverified = !root_identity
+            .as_deref()
+            .is_some_and(|now| media_identity::same_root(&st.catalog.root_identity, now));
         if (result.cancelled || result.walk_incomplete)
             && !partial_scan_allowed(
                 &st.catalog.root_identity,
@@ -1206,28 +1214,40 @@ pub(super) fn schedule_pending_rescan(ui: &MainWindow, st: &AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::session::Session, *};
 
     #[test]
     fn manual_rescans_share_one_pending_scan_until_matching_finishes() {
-        let mut queued = false;
-        assert_eq!(defer_rescan(false, &mut queued), None);
-        assert!(!queued);
-        assert!(
-            defer_rescan(true, &mut queued)
-                .unwrap()
-                .starts_with("Rescan queued")
-        );
-        assert!(queued);
-        assert!(
-            defer_rescan(true, &mut queued)
-                .unwrap()
-                .contains("already queued")
-        );
+        let _session = Session::start("put-off-rescan");
+        let rc = app();
+        let mut st = rc.borrow_mut();
+        assert_eq!(put_off_rescan(&mut st), None);
+        assert!(!st.scan.again);
+        st.imdb.running = Some(Arc::default());
+        let said = put_off_rescan(&mut st).unwrap();
+        assert!(said.starts_with("Rescan queued") && said.contains("IMDb search"));
+        assert!(st.scan.again);
+        let said = put_off_rescan(&mut st).unwrap();
+        assert!(said.contains("already queued"));
         // A watch notification can have set the same flag. Only the scan
         // itself consumes it, after checking that the library is still open.
-        assert_eq!(defer_rescan(false, &mut queued), None);
-        assert!(queued);
+        st.imdb.running = None;
+        assert_eq!(put_off_rescan(&mut st), None);
+        assert!(st.scan.again);
+        // An import would be given up if the library changed under it. An export
+        // has its own copy, and files on their way to the Recycle Bin are no reason
+        // to refuse a rescan asked for by hand.
+        st.scan.again = false;
+        for (task, waits) in [
+            (CatalogueTask::Import, true),
+            (CatalogueTask::Export, false),
+            (CatalogueTask::Recycle, false),
+        ] {
+            st.catalogue_task = Some(task);
+            let said = put_off_rescan(&mut st);
+            assert_eq!(said.is_some_and(|said| said.contains("the import")), waits);
+            assert_eq!(std::mem::take(&mut st.scan.again), waits);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! What a fresh record keeps of the one it replaces.
 use super::*;
+use crate::Core::air_date::AirDate;
 
 fn keep_missing(field: &mut String, old: &str) {
     if scores::missing(field) && !scores::missing(old) {
@@ -115,7 +116,11 @@ fn can_carry_local_shelf(
         && shelf::search_key(old.trim()) == shelf::search_key(show_name.trim());
     // Only an explicit first match may overrule the filename's position.
     // A move, an automatic lookup or a different show cannot do that.
-    if fresh.episode_numbers() != current.episode_numbers() {
+    // A daily show's file has the day for its number until a service knows better.
+    let by_day = current
+        .episode_numbers()
+        .is_some_and(|(_, number)| AirDate::from_number(number).is_some());
+    if fresh.episode_numbers() != current.episode_numbers() && !by_day {
         return !moved
             && fresh.is_manual_match()
             && fresh.has_match()

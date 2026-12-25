@@ -57,6 +57,8 @@ export component ListBox {
     in property <bool> enabled: true;
     in-out property <int> current-index;
     out property <bool> has-focus: (keys.has-focus || root.open) && root.enabled;
+    out property <bool> focus-visible: root.has-focus && root.keyboard-focus;
+    private property <bool> keyboard-focus;
     callback selected();
 
     private property <bool> open;
@@ -115,9 +117,17 @@ export component ListBox {
 
     keys := FocusScope {
         enabled: root.enabled;
-        // The focus is back from the list, which has closed.
-        focus-gained => { root.open = false; }
+        // Popup and window reactivation preserve how the last choice was made.
+        focus-gained(reason) => {
+            root.open = false;
+            if (reason != FocusReason.popup-activation && reason != FocusReason.window-activation) {
+                root.keyboard-focus = reason == FocusReason.tab-navigation;
+            }
+        }
         key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return) {
+                root.keyboard-focus = true;
+            }
             if (event.text == Key.UpArrow) { root.step(-1); return accept; }
             if (event.text == Key.DownArrow) { root.step(1); return accept; }
             if (event.text == Key.Return) { root.show-list(); return accept; }
@@ -126,6 +136,7 @@ export component ListBox {
         touch := TouchArea {
             enabled: root.enabled;
             clicked => {
+                root.keyboard-focus = false;
                 keys.focus();
                 root.show-list();
             }
@@ -173,8 +184,8 @@ export component ListBox {
         }
     }
 
-    // Fluent's focus ring.
-    if root.has-focus: Rectangle {
+    // The keyboard cue is independent of focus for wheel scrolling and popup handling.
+    if root.focus-visible: Rectangle {
         border-radius: 3px;
         border-width: 2px;
         border-color: Theme.dark ? #ffffff : #000000e6;
@@ -202,6 +213,9 @@ export component ListBox {
             focus-gained => { root.open = true; }
             focus-lost => { root.open = false; }
             key-pressed(event) => {
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return) {
+                    root.keyboard-focus = true;
+                }
                 if (event.text == Key.UpArrow) { root.pointed = max(root.pointed - 1, 0); return accept; }
                 if (event.text == Key.DownArrow) { root.pointed = min(root.pointed + 1, root.model.length - 1); return accept; }
                 if (event.text == Key.Return) {
@@ -235,6 +249,7 @@ export component ListBox {
                             index: index;
                             chosen: index == root.pointed;
                             clicked => {
+                                root.keyboard-focus = false;
                                 root.choose(index);
                                 list.close();
                             }

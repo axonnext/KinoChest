@@ -40,6 +40,7 @@ use crate::Core::{
         save_app_config,
     },
     catalogue::{CatalogUpdate, Catalogue, LoadedCatalog},
+    media_identity,
     models::{self, AppConfig, PosterKind},
     parallel,
     posters::forget_unwanted,
@@ -320,6 +321,54 @@ fn paths_on_open(
     paths
 }
 
+/// Before version 1.1.0, KinoChest also saved file numbers on FAT32 and exFAT drives, where they
+/// do not last (see [`media_identity`]). Nothing there is ever compared with them again, so they
+/// come out of the library and its document together: every later save compares the two. If the
+/// document cannot be written, or the library was last seen on another drive, the next scan
+/// takes care of them.
+fn without_passing_numbers(
+    catalogue: &Catalogue,
+    folder: &Path,
+    mut loaded: LoadedCatalog,
+) -> LoadedCatalog {
+    if !loaded.on_disk || !media_identity::numbers_change(folder) {
+        return loaded;
+    }
+    let catalog = &mut loaded.catalog;
+    let Some(identity) = media_identity::root_id(folder)
+        .filter(|now| media_identity::same_root(&catalog.root_identity, now))
+    else {
+        return loaded;
+    };
+    let saved: Vec<_> = catalog
+        .entries
+        .values()
+        .map(|row| *row.fingerprint())
+        .collect();
+    if models::drop_file_numbers(catalog.entries.values_mut()) == 0
+        && catalog.root_identity == identity
+    {
+        return loaded;
+    }
+    let old_identity = std::mem::replace(&mut catalog.root_identity, identity);
+    let update = CatalogUpdate {
+        library_root: catalog.library_root.clone(),
+        root_identity: catalog.root_identity.clone(),
+        entries: Arc::new(std::mem::take(&mut catalog.entries)),
+        amendments: None,
+        complete: true,
+    };
+    let written = catalogue.save(&update).is_ok();
+    catalog.entries = Arc::try_unwrap(update.entries).unwrap_or_else(|shared| (*shared).clone());
+    if !written {
+        catalog.root_identity = old_identity;
+        for (row, fingerprint) in catalog.entries.values_mut().zip(saved) {
+            row.set_fingerprint(fingerprint);
+        }
+    }
+    loaded
+}
+
 /// A queued catalogue operation belongs to the catalogue opened at startup.
 /// Reject a mismatched job before it can read, write or remove any poster.
 fn run_job(catalogue: &Catalogue, job: Job) -> Outcome {
@@ -337,7 +386,10 @@ fn run_job(catalogue: &Catalogue, job: Job) -> Outcome {
             // Path::is_dir() turns an access error (including a failed network
             // request) into "folder not found". Preserve the actual reason.
             let result = match std::fs::metadata(&folder) {
-                Ok(meta) if meta.is_dir() => catalogue.load(&folder).map_err(LoadFailure::Catalog),
+                Ok(meta) if meta.is_dir() => catalogue
+                    .load(&folder)
+                    .map(|loaded| without_passing_numbers(catalogue, &folder, loaded))
+                    .map_err(LoadFailure::Catalog),
                 Ok(_) => Err(LoadFailure::Catalog(
                     "The library path is no longer a folder.".into(),
                 )),
@@ -1739,6 +1791,71 @@ mod tests {
         assert!(original.catalog.entries["Film.0.mkv"].is_watched());
         assert!(original.catalog.entries["Film.1.mkv"].is_watched());
         assert!(catalogue.load(&dir).unwrap().catalog.entries["Film.0.mkv"].is_watched());
+        drop(catalogue);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_library_on_a_fat32_drive_drops_the_numbers_an_earlier_version_saved() {
+        let dir = scratch_dir("fat32-on-open");
+        let library = dir.join("Library");
+        std::fs::create_dir(&library).unwrap();
+        let catalogue = open_catalogue(&dir);
+        let mut catalog = catalog_with(2);
+        catalog.root_identity = media_identity::root_id(&library).unwrap();
+        for i in 0..2 {
+            let name = format!("Film.{i}.mkv");
+            let file = library.join(&name);
+            std::fs::write(&file, b"movie file").unwrap();
+            let row = catalog.entries.get_mut(&name).unwrap();
+            row.set_watched(true);
+            row.set_file_path(file.to_str().unwrap().into());
+            let stamp = crate::Core::scanner::compute_fingerprint(&file).unwrap();
+            let [drive, number] = stamp.object.unwrap();
+            // The drive was connected again since.
+            row.set_fingerprint(stamp.with_object(Some([drive, number ^ 1])));
+        }
+        let saved_as = catalog.root_identity.clone();
+        assert!(matches!(
+            run_job(&catalogue, save_in(&dir, &library, catalog, 1)),
+            Outcome::CatalogSaved { result: Ok(_), .. }
+        ));
+        media_identity::pretend_fat(&library);
+        for round in 0..2 {
+            let Outcome::CatalogLoaded {
+                absent_on_open,
+                result: Ok(loaded),
+                ..
+            } = run_job(&catalogue, load_in(&dir, &library, 2 + round))
+            else {
+                panic!("expected a library load")
+            };
+            assert!(absent_on_open.is_empty(), "no video counts as replaced");
+            let catalog = loaded.catalog;
+            assert_ne!(catalog.root_identity, saved_as);
+            assert!(media_identity::same_root(&saved_as, &catalog.root_identity));
+            for row in catalog.entries.values() {
+                assert_eq!(row.fingerprint().object, None);
+                assert!(row.is_watched());
+            }
+            // The document agrees, so a watched mark can be saved on its own.
+            let written = catalogue.load(&library).unwrap().catalog;
+            assert_eq!(written.entries, catalog.entries);
+            assert_eq!(written.root_identity, catalog.root_identity);
+            let mut row = catalog.entries["Film.0.mkv"].clone();
+            row.set_shelf_genre(format!("Shelf {round}"));
+            let edit = CatalogUpdate {
+                library_root: catalog.library_root.clone(),
+                root_identity: catalog.root_identity.clone(),
+                entries: Arc::new(std::collections::BTreeMap::from([(
+                    "Film.0.mkv".to_owned(),
+                    row,
+                )])),
+                amendments: None,
+                complete: false,
+            };
+            assert_eq!(catalogue.save(&edit), Ok(1));
+        }
         drop(catalogue);
         std::fs::remove_dir_all(dir).unwrap();
     }

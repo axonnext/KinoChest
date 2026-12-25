@@ -1032,33 +1032,11 @@ fn save_settings_pair(
 /// prefix. Drop that prefix only when Win32 would resolve the same components.
 #[cfg(any(windows, test))]
 pub(crate) fn windows_folder_key(path: &str) -> String {
-    use crate::Core::models::ordinary_windows_component as ordinary;
-    let normal = if let Some(tail) = path.strip_prefix(r"\\?\") {
-        if tail
-            .get(..4)
-            .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\"))
-        {
-            let share = tail[4..].strip_suffix('\\').unwrap_or(&tail[4..]);
-            if !share.contains('\\') || !share.split('\\').all(ordinary) {
-                return path.to_owned();
-            }
-            format!(r"\\{share}")
-        } else if matches!(tail.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
-        {
-            let rest = &tail[3..];
-            if !rest.is_empty()
-                && !rest
-                    .strip_suffix('\\')
-                    .unwrap_or(rest)
-                    .split('\\')
-                    .all(ordinary)
-            {
-                return path.to_owned();
-            }
-            tail.to_owned()
-        } else {
+    let normal = if path.starts_with(r"\\?\") {
+        let Some(ordinary) = crate::Core::models::ordinary_windows_path(path) else {
             return path.to_owned();
-        }
+        };
+        ordinary
     } else {
         path.replace('/', "\\")
     };

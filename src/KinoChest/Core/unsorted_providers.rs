@@ -5,6 +5,7 @@ use crate::Core::{
     imdb_data::{title_id, unsorted::needs_genre, verified_identity},
     models::{AxonCatalogRecord, AxonDirectoryCatalog, native_id},
     omdb::{IdLookupError, OmdbClient, OmdbError},
+    replies::Failures,
     tmdb::{TmdbClient, TmdbError, TmdbFound, TmdbToken},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -63,10 +64,11 @@ impl Mappings {
             let found = self.by_imdb.entry(imdb.to_owned()).or_insert_with(|| {
                 match client.find_imdb(imdb)? {
                     TmdbFound::Movie { id, .. } => Ok(Some(id)),
-                    TmdbFound::Nothing => Ok(None),
-                    _ => Err(TmdbError::InvalidRecord(
-                        "IMDb ID refers to television".into(),
-                    )),
+                    // A miniseries or a special can be kept as a movie. TMDB then has no movie
+                    // to take the genre from.
+                    TmdbFound::Nothing | TmdbFound::Show { .. } | TmdbFound::Episode { .. } => {
+                        Ok(None)
+                    }
                 }
             });
             let Some(id) = found.clone()? else {
@@ -106,6 +108,8 @@ fn collect(
     let mut conflicts = BTreeSet::new();
     let mut mappings = Mappings::default();
     let mut uncertain = HashSet::new();
+    let mut tmdb_failures = Failures::default();
+    let mut omdb_failures = Failures::default();
     for (key, record) in &catalog.entries {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -137,19 +141,28 @@ fn collect(
         if let Some(client) = &mut tmdb {
             match mappings.genres(client, native, imdb.as_deref()) {
                 Ok(genre) if !genre.is_empty() => {
+                    tmdb_failures.clear();
                     answers.insert(key.clone(), genre);
                     continue;
                 }
-                Ok(_) | Err(TmdbError::NotFound(_)) => {}
+                Ok(_) | Err(TmdbError::NotFound(_)) => tmdb_failures.clear(),
                 Err(TmdbError::Cancelled) => break,
                 Err(TmdbError::InvalidRecord(_)) => {
+                    tmdb_failures.clear();
                     failed = true;
                     conflicts.insert(key.clone());
                     continue;
                 }
-                Err(TmdbError::Fatal(_) | TmdbError::Transient(_)) => {
+                Err(TmdbError::Fatal(_)) => {
                     failed = true;
                     tmdb = None;
+                }
+                Err(TmdbError::Transient(_)) => {
+                    failed = true;
+                    let film = native.map(|id| id.to_string()).or_else(|| imdb.clone());
+                    if tmdb_failures.add(film.as_deref().unwrap_or(key)) {
+                        tmdb = None;
+                    }
                 }
             }
         }
@@ -159,21 +172,27 @@ fn collect(
         if let (Some(client), Some(id), Some(number)) = (&mut omdb, imdb, verified) {
             match client.movie_genre(&id) {
                 Ok(Some(raw)) => {
+                    omdb_failures.clear();
                     let genre = clean_genres(&raw);
                     if !genre.is_empty() {
                         answers.insert(key.clone(), genre);
                     }
                 }
-                Ok(None) | Err(IdLookupError::Request(OmdbError::NotFound(_))) => {}
+                Ok(None) | Err(IdLookupError::Request(OmdbError::NotFound(_))) => {
+                    omdb_failures.clear();
+                }
                 Err(IdLookupError::Request(OmdbError::Cancelled)) => break,
                 Err(IdLookupError::Conflict(_)) => {
+                    omdb_failures.clear();
                     uncertain.insert(number);
                     conflicts.insert(key.clone());
                     failed = true;
                 }
-                Err(IdLookupError::Request(_)) => {
+                Err(IdLookupError::Request(err)) => {
                     failed = true;
-                    omdb = None;
+                    if matches!(err, OmdbError::Fatal(_)) || omdb_failures.add(&id) {
+                        omdb = None;
+                    }
                 }
             }
         }
@@ -303,32 +322,66 @@ mod tests {
 
     #[test]
     fn stored_and_returned_identity_conflicts_block_fallbacks() {
-        let (base, seen) = serve(vec![
-            (
-                "GET",
-                "/3/movie/41",
-                200,
-                r#"{"id":41,"title":"Other","imdb_id":"tt1000003","genres":[{"name":"Drama"}]}"#
-                    .into(),
-            ),
-            (
-                "GET",
-                "/3/find/tt1000004",
-                200,
-                r#"{"movie_results":[],"tv_results":[{"id":51}],"tv_episode_results":[]}"#.into(),
-            ),
-        ]);
+        let (base, seen) = serve(vec![(
+            "GET",
+            "/3/movie/41",
+            200,
+            r#"{"id":41,"title":"Other","imdb_id":"tt1000003","genres":[{"name":"Drama"}]}"#.into(),
+        )]);
         let catalog = library(&[
             movie("40", "tt1000001", "https://www.imdb.com/title/tt1000002/"),
             movie("41", "tt1000002", ""),
-            movie("", "tt1000004", ""),
             movie("invalid", "tt1000005", ""),
         ]);
         let (genres, failed, conflicts) =
             collect(&catalog, tmdb(&base), omdb(&base), &AtomicBool::new(false));
         assert!(failed && genres.is_empty());
         assert_eq!(conflicts, catalog.entries.keys().cloned().collect());
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_miniseries_or_a_special_kept_as_a_movie_gets_its_own_genre() {
+        let (base, seen) = serve(vec![
+            (
+                "GET",
+                "/3/find/tt1000004",
+                200,
+                r#"{"movie_results":[],"tv_results":[{"id":51}],"tv_episode_results":[]}"#.into(),
+            ),
+            ("GET","i=tt1000004",200,r#"{"Response":"True","Type":"series","Title":"Show","imdbID":"tt1000004","Genre":"Drama"}"#.into()),
+            (
+                "GET",
+                "/3/find/tt1000005",
+                200,
+                r#"{"movie_results":[],"tv_results":[],"tv_episode_results":[{"id":61,"show_id":62,"season_number":0,"episode_number":1}]}"#.into(),
+            ),
+            ("GET","i=tt1000005",200,r#"{"Response":"True","Type":"episode","Title":"Special","imdbID":"tt1000005","Genre":"Comedy"}"#.into()),
+        ]);
+        let catalog = library(&[movie("", "tt1000004", ""), movie("", "tt1000005", "")]);
+        let (genres, failed, conflicts) =
+            collect(&catalog, tmdb(&base), omdb(&base), &AtomicBool::new(false));
+        assert!(!failed && conflicts.is_empty());
+        assert_eq!(
+            genres,
+            BTreeMap::from([
+                ("0.mkv".into(), "Drama".into()),
+                ("1.mkv".into(), "Comedy".into())
+            ])
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn one_movie_that_fails_does_not_end_the_asking_for_the_others() {
+        let mut routes = vec![("GET", "i=tt1000002", 503, "{}".into()); 3];
+        routes.push(("GET","i=tt1000003",200,r#"{"Response":"True","Type":"movie","Title":"Film","imdbID":"tt1000003","Genre":"Drama"}"#.into()));
+        let (base, _seen) = serve(routes);
+        let catalog = library(&[movie("", "tt1000002", ""), movie("", "tt1000003", "")]);
+        let (genres, failed, conflicts) =
+            collect(&catalog, None, omdb(&base), &AtomicBool::new(false));
+        assert!(failed && conflicts.is_empty());
+        assert_eq!(genres, BTreeMap::from([("1.mkv".into(), "Drama".into())]));
     }
 
     #[test]
@@ -369,20 +422,25 @@ mod tests {
 
     #[test]
     fn server_failure_keeps_movie_ids_available_for_the_imdb_file() {
-        let (base, seen) = serve(vec![("GET", "i=tt1000002", 503, "{}".into()); 3]);
-        let catalog = library(&[movie("", "tt1000002", ""), movie("", "tt1000003", "")]);
+        let ids = ["tt1000002", "tt1000003", "tt1000004", "tt1000005"];
+        let (base, seen) = serve(vec![("GET", "i=tt100000", 503, "{}".into()); 12]);
+        let catalog = library(&ids.map(|id| movie("", id, "")));
         let (genres, failed, conflicts) =
             collect(&catalog, None, omdb(&base), &AtomicBool::new(false));
         assert!(failed && conflicts.is_empty() && genres.is_empty());
         let calls = seen.lock().unwrap();
-        assert!(!calls.is_empty() && calls.iter().all(|call| call.target.contains("i=tt1000002")));
+        assert!(!calls.is_empty());
+        assert!(
+            calls.iter().all(|call| !call.target.contains(ids[3])),
+            "three movies without an answer end the asking"
+        );
     }
 
     #[test]
     fn wrong_omdb_id_or_kind_blocks_all_copies_but_other_movies_can_continue() {
         let (base, seen) = serve(vec![
             ("GET","i=tt1000002",200,r#"{"Response":"True","Type":"movie","Title":"Other","imdbID":"tt1000003","Genre":"Drama"}"#.into()),
-            ("GET","i=tt1000004",200,r#"{"Response":"True","Type":"series","Title":"Show","imdbID":"tt1000004","Genre":"Drama"}"#.into()),
+            ("GET","i=tt1000004",200,r#"{"Response":"True","Type":"game","Title":"Game","imdbID":"tt1000004","Genre":"Drama"}"#.into()),
             ("GET","i=tt1000005",200,r#"{"Response":"True","Type":"movie","Title":"Film","imdbID":"tt1000005","Genre":"Comedy"}"#.into()),
         ]);
         let first = movie("", "tt1000002", "");

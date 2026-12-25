@@ -1,6 +1,6 @@
 //! Help and About KinoChest. Both open files of the built-in guide in the browser.
 use super::{AboutData, MainWindow, in_background, set_status};
-use crate::Core::{background::Kind::Interactive, help};
+use crate::Core::{background::Kind::Interactive, help, shell};
 use slint::ComponentHandle;
 use std::path::PathBuf;
 
@@ -27,8 +27,9 @@ pub(super) fn register(ui: &MainWindow) {
 
 fn open_help(ui: &MainWindow, document: fn() -> std::io::Result<PathBuf>) {
     in_background(ui, Interactive, move || {
-        let outcome =
-            document().and_then(|path| open::that_detached(path).map_err(std::io::Error::other));
+        let outcome = document()
+            .map_err(|err| err.to_string())
+            .and_then(|path| shell::open_file(&path).map_err(|err| shell::reason(&err)));
         move |ui: &MainWindow| {
             if let Err(err) = outcome {
                 set_status(ui, format!("Could not open the help file: {err}"));

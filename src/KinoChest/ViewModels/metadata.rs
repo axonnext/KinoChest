@@ -5,8 +5,8 @@ use super::{
     saving::queue_record_save, set_status,
 };
 use crate::Core::{
-    background::Kind::Maintenance, collections, imdb_data, metadata::MetadataChecks, scores,
-    tmdb::TmdbToken, unix_now,
+    background::Kind::Maintenance, collections, imdb_data, metadata::MetadataChecks,
+    models::AppConfig, scores, tmdb::TmdbToken, unix_now,
 };
 use slint::ComponentHandle;
 use std::sync::{
@@ -346,11 +346,24 @@ fn scores_found(ui: &MainWindow, generation: u64, found: scores::Found) {
     }
 }
 
-/// Retire the previous library's or credentials' requests and completion markers.
+/// Retire the previous library's requests and completion markers.
 /// Outstanding catalogue writes retain their own per-library acknowledgements.
 pub(super) fn stop_enrichment(ui: &MainWindow, st: &mut AppState) {
     match_review::stop(ui, st);
     imdb_search::stop(ui, st);
+    stop_requests(ui, st);
+}
+
+/// Retire the requests that use keys which have changed since `before`. A search that asks no
+/// service with them goes on, and so does an open Review Matches with its ticks: both compare
+/// IMDb's public lists. Returns whether a search had to stop.
+pub(super) fn retire_keys(ui: &MainWindow, st: &mut AppState, before: &AppConfig) -> bool {
+    let stopped = imdb_search::retire_keys(ui, st, before);
+    stop_requests(ui, st);
+    stopped
+}
+
+fn stop_requests(ui: &MainWindow, st: &mut AppState) {
     st.metadata.cancel.store(true, Ordering::Relaxed);
     st.metadata.cancel = Arc::new(AtomicBool::new(false));
     set_imdb_check(ui, st, false);

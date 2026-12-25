@@ -647,15 +647,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_extras_series_requires_a_matching_top_level_season_folder() {
+    fn an_unnamed_extras_series_requires_its_name_or_a_matching_top_level_season_folder() {
         for (key, name, regular) in [
             ("Extras/Season 2/Extras.S02E04.mkv", "", true),
             ("extras/S02/04.mkv", "N/A", true),
+            ("Extras/Season 2/Pilot.mkv", "", true),
+            ("Extras/Season 1/Extras.S02E04.mkv", "", true),
+            ("Extras/Extras.S02E04.mkv", "", true),
+            ("Extras/Season 2/Extras.S02E04.mkv", "Other", true),
+            ("Extras/Season 2/Pilot.mkv", "Other", false),
             ("Extras/Season 2/Extras.S02E04.sample.mkv", "", false),
-            ("Extras/Season 1/Extras.S02E04.mkv", "", false),
-            ("Extras/Season 2/Extras.S02E04.mkv", "Other", false),
+            ("Extras/Season 1/S02E04.mkv", "", false),
+            ("Extras/S02E04.mkv", "", false),
             ("Other/Extras/Season 2/Extras.S02E04.mkv", "", false),
-            ("Extras/Extras.S02E04.mkv", "", false),
         ] {
             let mut library = AxonDirectoryCatalog::default();
             let group = "id:tt1000001";

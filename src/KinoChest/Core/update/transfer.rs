@@ -17,22 +17,10 @@ const STAMP: &[u8] = b"KinoChest automatic transfer";
 const INVENTORY: &str = "inventory";
 const POSTER_KINDS: [&str; 2] = ["movies", "tvshows"];
 
+/// Only removable, fixed and RAM disks.
 #[cfg(windows)]
 fn local_drive(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetDriveTypeW(root: *const u16) -> u32;
-    }
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
-    };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return false;
-    };
-    let drive = [u16::from(letter), 58, 92, 0];
-    // SAFETY: a terminated drive root. Only removable, fixed and RAM disks.
-    matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 6)
+    matches!(crate::Core::resources::drive_type(path), 2 | 3 | 6)
 }
 
 fn direct_dir(dir: &Path) -> io::Result<bool> {
@@ -70,19 +58,6 @@ fn single_file(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn select_one(a: &Path, b: &Path) -> io::Result<Option<PathBuf>> {
-    match (single_file(a)?, single_file(b)?) {
-        (true, true) => Err(io::Error::other(format!(
-            "Two copies were found. Check {} and {} before restarting KinoChest.",
-            a.display(),
-            b.display()
-        ))),
-        (true, false) => Ok(Some(a.into())),
-        (false, true) => Ok(Some(b.into())),
-        (false, false) => Ok(None),
-    }
-}
-
 fn sources(dir: &Path) -> io::Result<Vec<(PathBuf, &'static str)>> {
     let data = dir.join("data");
     present(&data, true)?;
@@ -92,7 +67,8 @@ fn sources(dir: &Path) -> io::Result<Vec<(PathBuf, &'static str)>> {
         selected.push((settings, CONFIG_AXN2_FILE));
     }
     for name in PERSONAL {
-        if let Some(path) = select_one(&dir.join(name), &data.join(name))? {
+        let path = data.join(name);
+        if single_file(&path)? {
             selected.push((path, name));
         }
     }
@@ -726,6 +702,10 @@ mod tests {
         t.hinted_source();
         let personal = t.old.join("data/personal.txt");
         fs::write(&personal, "private notes").unwrap();
+        // The copies in `data` are the ones in use.
+        for name in PERSONAL {
+            fs::write(t.old.join(name), "beside").unwrap();
+        }
         let catalogue = t.old.join("data").join(CATALOGUE_FOLDER);
         let document = catalogue.join(LIBRARY);
         let original = fs::read(&document).unwrap();
@@ -765,10 +745,12 @@ mod tests {
         t.source();
         fs::write(t.old.join("kinochest.exe"), "unrelated").unwrap();
         let custom = t.base.join("Another location");
-        fs::create_dir(&custom).unwrap();
+        fs::create_dir_all(custom.join("data")).unwrap();
         fs::write(custom.join("kinochest.exe"), "source").unwrap();
-        fs::write(custom.join("keys.axn2"), "recorded keys").unwrap();
+        fs::write(custom.join("data/keys.axn2"), "recorded keys").unwrap();
         fs::write(custom.join(CONFIG_AXN2_FILE), "preferences").unwrap();
+        // An export saved beside the program is no part of the library.
+        fs::write(custom.join("media_catalog.axn2"), "export").unwrap();
         fs::write(t.root.join("KinoChest.source"), custom.to_str().unwrap()).unwrap();
         assert!(t.launch().unwrap());
         assert_eq!(
@@ -786,9 +768,9 @@ mod tests {
     fn setup_folder_hint_requires_a_kinochest_copy() {
         let t = Fixture::new("hint");
         let dir = t.base.join("Source folder");
-        fs::create_dir(&dir).unwrap();
+        fs::create_dir_all(dir.join("data")).unwrap();
         fs::write(t.root.join("KinoChest.source"), dir.to_str().unwrap()).unwrap();
-        fs::write(dir.join("keys.axn2"), "old keys").unwrap();
+        fs::write(dir.join("data/keys.axn2"), "old keys").unwrap();
         assert!(
             !launch_with(&t.root, |folder| {
                 assert_eq!(folder, dir);
@@ -895,18 +877,19 @@ mod tests {
     }
 
     #[test]
-    fn locked_or_conflicting_source_is_left_intact() {
+    fn a_locked_source_waits_and_only_its_keys_in_use_are_taken() {
         let t = Fixture::new("locked");
         t.hinted_source();
+        fs::write(t.old.join("keys.axn2"), "other").unwrap();
         let lock = File::create(t.old.join("kinochest.lock")).unwrap();
         lock.lock().unwrap();
         assert!(t.launch().is_err());
-        drop(lock);
-        fs::write(t.old.join("keys.axn2"), "other").unwrap();
-        assert!(t.launch().is_err());
-        assert_eq!(fs::read(t.old.join("keys.axn2")).unwrap(), b"other");
         assert!(!t.root.join("data/keys.axn2").exists());
         assert_eq!(fs::read(t.root.join(CONFIG_AXN2_FILE)).unwrap(), b"");
+        drop(lock);
+        assert!(t.launch().unwrap());
+        assert_eq!(fs::read(t.root.join("data/keys.axn2")).unwrap(), b"private");
+        assert_eq!(fs::read(t.old.join("keys.axn2")).unwrap(), b"other");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::Core::{
     models::{AxonCatalogRecord, AxonDirectoryCatalog, FileFingerprint, library_path},
     omdb::normalize_imdb_id,
     parallel,
-    parser::{ParsedMediaFilename, parse_video_path},
+    parser::{ParsedMediaFilename, parse_video_path, split_number_of},
     shelf::{CoverTarget, cover_target, series_episodes, series_title_and_count},
     tmdb::TmdbRef,
 };
@@ -104,10 +104,13 @@ impl SelectedFile {
     /// A show lookup needs a position. A prior episode correction can be
     /// the only source of that position, or supersede a mislabelled file.
     /// A newly chosen episode page or ID still takes precedence at lookup.
+    /// The day in a daily show's name says more than a number of another
+    /// show, and the scan has read `205` together with the files beside it.
     pub fn lookup_input(&self, path: &Path, folder: &Path) -> ParsedMediaFilename {
         let mut parsed = parse_video_path(path, Some(folder));
-        if self.manual
-            && let Some((season, number)) = self.episode
+        if let Some((season, number)) = self.episode
+            && parsed.aired().is_none()
+            && (self.manual || split_number_of(path, Some(folder)) == Some(number))
         {
             parsed.season = season;
             parsed.episode = Some(number);

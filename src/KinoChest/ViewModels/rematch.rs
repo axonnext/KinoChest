@@ -126,8 +126,8 @@ fn search(ui: &MainWindow, query: String, year: String) {
     page.set_status(format!("Searching {}…", first.name()).into());
     let weak = ui.as_weak();
     let worker = background::submit(Interactive, move || {
-        let year = (!year.is_empty()).then_some(year.as_str());
-        let outcome = search_in_order(services, &query, year, cancel);
+        let (query, year) = lookup_parts(&query, &year);
+        let outcome = search_in_order(services, query, year, cancel);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             let rc = app();
@@ -433,6 +433,64 @@ fn finish_rematch(
         set_status(ui, message);
     }
     schedule_pending_rescan(ui, st);
+}
+
+// A date must be a complete suffix. "1917", "2001: A Space Odyssey"
+// and parenthesised editions are part of the title, never a year field.
+pub(super) fn dated_parts(text: &str) -> Option<(&str, &str, Option<&str>)> {
+    let text = text.trim();
+    let (name, dates) = text
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" ("))
+        .or_else(|| text.strip_suffix(']').and_then(|s| s.rsplit_once(" [")))?;
+    let name = name.trim_end();
+    let valid = |year: &str| crate::Core::shelf::first_year(year) == Some(year);
+    let (start, end) = match dates.split_once(['-', '–', '—']) {
+        Some((start, end)) => (start.trim(), Some(end.trim())),
+        None => (dates.trim(), None),
+    };
+    if name.is_empty()
+        || !valid(start)
+        || end.is_some_and(|s| !s.eq_ignore_ascii_case("present") && (!valid(s) || s < start))
+    {
+        return None;
+    }
+    Some((name, start, end))
+}
+
+fn lookup_parts<'a>(query: &'a str, year: &'a str) -> (&'a str, Option<&'a str>) {
+    let (query, year) = (query.trim(), year.trim());
+    // Keep a different year in the name when the user explicitly entered
+    // the release date. Providers take only the start year of a series.
+    if let Some((name, start, _)) = dated_parts(query)
+        && (year.is_empty() || year == start)
+    {
+        return (name, Some(start));
+    }
+    (query, (!year.is_empty()).then_some(year))
+}
+
+#[test]
+fn fix_match_separates_a_pasted_date_without_overriding_the_year_field() {
+    assert_eq!(lookup_parts(" River [2004] ", ""), ("River", Some("2004")));
+    assert_eq!(
+        lookup_parts("River (2004–Present)", "2004"),
+        ("River", Some("2004"))
+    );
+    assert_eq!(lookup_parts("1917 (2019)", ""), ("1917", Some("2019")));
+    assert_eq!(
+        lookup_parts("Kino (2004)", "2021"),
+        ("Kino (2004)", Some("2021"))
+    );
+    for name in [
+        "1917",
+        "River [2004)",
+        "River (2004–1990)",
+        "River [Part 2]",
+        "(2004)",
+    ] {
+        assert_eq!(lookup_parts(name, ""), (name, None));
+    }
 }
 
 #[cfg(test)]

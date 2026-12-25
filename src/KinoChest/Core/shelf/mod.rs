@@ -65,7 +65,7 @@ pub(crate) use scope::{BrowseFilter, RecentWindow, Scope};
 use search::{CatalogQuery, EpisodeMatches, filtered_episodes, matching_episodes};
 pub(crate) use search::{
     TvSearch, episode_search_matches, matches_search_key, names_series_start, search_key,
-    title_search_key,
+    title_search_key, title_without_year,
 };
 #[cfg(test)]
 pub(crate) use search::{case_variants, episode_search_target};
@@ -110,11 +110,7 @@ pub enum Headings {
 
 /// A partial catalogue entry still needs a title on its cover and info page.
 pub(crate) fn movie_name<'a>(title: &'a str, filename: &'a str) -> &'a str {
-    if scores::missing(title) {
-        filename
-    } else {
-        title.trim()
-    }
+    scores::present(title).unwrap_or(filename)
 }
 
 /// Stored media keys are strictly relative. A leading slash marks an internal
@@ -353,28 +349,25 @@ pub(crate) fn project_titles<'a>(
             if !scope.admits(record) {
                 return None;
             }
+            let shelf = std::cell::OnceCell::new();
+            let provider_title = scores::present(title);
+            if searching && !search.matches_movie(key, provider_title, year, record, &shelf) {
+                return None;
+            }
+            let title = provider_title.unwrap_or_else(|| record.raw_filename());
             let genre = if need_genre {
-                shelf_of(record)
+                shelf.into_inner().unwrap_or_else(|| shelf_of(record))
             } else {
                 String::new()
             };
             if !scope.wants_genre(&genre) {
                 return None;
             }
-            let title = movie_name(title, record.raw_filename());
-            let display = if searching || matches!(view, TitleView::List) {
-                movie_display_title(title, year)
-            } else {
-                String::new()
-            };
-            if searching && !search.matches_movie(key, &display, record, &genre) {
-                return None;
-            }
             let label = match view {
                 TitleView::Shelf | TitleView::Surprise => {
                     movie_caption(year, &record.details().imdb_rating)
                 }
-                TitleView::List => display,
+                TitleView::List => movie_display_title(title, year),
             };
             Some(MovieTitle {
                 key,
@@ -396,14 +389,26 @@ pub(crate) fn project_titles<'a>(
     let movies = scope.wants_movies();
     let series = scope.wants_series();
     let mut movie_count = 0;
+    // Keep identified episodes out of the larger per-movie worker
+    // buffers. Local series still use the parallel path for parsing.
+    let mut identified = Vec::new();
     parallel::select(
-        catalog.entries.iter().filter(|(_, record)| match record {
-            AxonCatalogRecord::Movie { .. } => {
-                movie_count += 1;
-                movies
-            }
-            AxonCatalogRecord::TvSeriesEpisode { .. } => series,
-        }),
+        catalog
+            .entries
+            .iter()
+            .filter(|&(key, record)| match record {
+                AxonCatalogRecord::Movie { .. } => {
+                    movie_count += 1;
+                    movies
+                }
+                AxonCatalogRecord::TvSeriesEpisode { series_imdb_id, .. }
+                    if searching && series && !series_imdb_id.is_empty() =>
+                {
+                    identified.push((key, record));
+                    false
+                }
+                AxonCatalogRecord::TvSeriesEpisode { .. } => series,
+            }),
         128,
         |(key, record)| match record {
             AxonCatalogRecord::Movie { title, year, .. } => {
@@ -428,6 +433,14 @@ pub(crate) fn project_titles<'a>(
             Row::Episode(group, key, row) => groups.entry(group).or_default().push((key, row)),
         },
     );
+    // All runs, aliases and local records join by their final group key
+    // before the existing season and episode sort establishes target order.
+    catalog
+        .series_links
+        .visit_episode_runs(&identified, |group, rows| {
+            groups.entry(group).or_default().extend_from_slice(rows);
+        });
+    drop(identified);
     let order = if members.is_empty() {
         HashMap::new()
     } else {
@@ -459,6 +472,32 @@ pub(crate) fn project_titles<'a>(
         groups.into_iter().collect::<Vec<_>>(),
         |(group, mut episodes)| {
             sort_series_episodes(&mut episodes);
+            // For a uniform series the heading and shelf cannot depend on
+            // which files are trailers. Search first, then inspect individual
+            // paths for playback and progress only on a visible show. Retain
+            // the heading even on a miss so remakes still show their years.
+            if searching
+                && *scope == Scope::Everything
+                && !matches!(view, TitleView::Surprise)
+                && let Some((heading, genre)) = series::uniform_heading_and_shelf(&episodes)
+            {
+                let mut playback = SeriesPlayback::default();
+                let matches = matching_episodes(
+                    &episodes, &playback, scope, &search, heading.0, heading.2, &genre,
+                );
+                if matches.count != 0 {
+                    playback = SeriesPlayback::in_order(&episodes);
+                }
+                return SeriesTitle {
+                    group,
+                    episodes,
+                    genre,
+                    progress: playback.progress,
+                    next: playback.next,
+                    heading,
+                    matches,
+                };
+            }
             let (playback, genre) = SeriesPlayback::for_scope(&mut episodes, scope);
             let heading = playback.heading(&episodes);
             // Even filtered-out productions can make two years necessary
@@ -567,6 +606,13 @@ fn shelves_with_order(
     );
 
     let mut shown = movies.len();
+    // A movie-only result has no TV cover that could need a remake year.
+    // If even one show matched, keep all hidden productions for comparison.
+    let series = if series.iter().any(|show| show.matches.count != 0) {
+        series
+    } else {
+        Vec::new()
+    };
     let projected = parallel::map_owned(
         series,
         |SeriesTitle {

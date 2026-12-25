@@ -466,7 +466,18 @@ fn check_hidden_move(
     // Recheck parents in the worker, after the file has waited in the queue.
     let replacement = match library_parents_present(&req.folder, &original, &req.cancel, None) {
         Some(true) => match fs::symlink_metadata(&original) {
-            Ok(meta) if meta.is_file() && is_sample_or_extra(&original, &req.folder) => {
+            // Match review's missing-file check. A plain directory proves
+            // the file is gone. A broken link or an offline target leaves the
+            // rename undecided, so do not add the destination as a new video.
+            Ok(meta)
+                if meta.is_symlink()
+                    && media_identity::playable(&req.folder, &original).is_ok() =>
+            {
+                return Keep;
+            }
+            Ok(meta) if !ordinary_entry(&meta) => return Defer,
+            Ok(meta) if meta.is_dir() => None,
+            Ok(_) if is_sample_or_extra(&original, &req.folder) => {
                 let Some(current) = entry_fingerprint(&req.folder, &original, None) else {
                     return Defer;
                 };

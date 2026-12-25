@@ -95,10 +95,11 @@ export component LibraryList inherits VerticalBox {
                         LibraryData.select(lib.path);
                     }
                 }
-                Button {
+                ElidedButton {
                     text: "×";
                     screen-reader-label: "Remove " + lib.name + " from Libraries";
                     width: 28px;
+                    label-margin: 4px;
                     enabled: !ScanData.running && !DeletionData.recycling;
                     clicked => {
                         LibraryData.remove(lib.path);

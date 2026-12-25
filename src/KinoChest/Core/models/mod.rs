@@ -15,13 +15,17 @@ pub(crate) use labels::{
 };
 use labels::{Site, has_imdb_match, imdb_page_id};
 pub(crate) use links::{SeriesLinks, ShowFolder, native_id, show_folder};
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) use paths::ordinary_windows_component;
+#[cfg(any(windows, test))]
+pub(crate) use paths::ordinary_windows_path;
 pub(crate) use paths::{
     is_video_path_query, library_path, pasted_file, unquote_video_search, valid_library_key,
     video_search_name,
 };
-pub(crate) use record::{AxonCatalogRecord, ExtendedDetails, FileFingerprint, PosterKind};
+pub(crate) use record::{
+    AxonCatalogRecord, ExtendedDetails, FileFingerprint, PosterKind, drop_file_numbers,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};

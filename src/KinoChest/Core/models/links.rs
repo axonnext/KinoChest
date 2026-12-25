@@ -310,14 +310,15 @@ impl SeriesLinks {
                 .any(|(show, child)| native_id(show).is_some() && native_id(child).is_some());
                 let year = row.start_year_num();
                 let name = shelf::search_key(show_name.trim());
-                let parsed = parser::parse_video_path(Path::new(file_path), Some(root));
+                let path = Path::new(file_path);
+                let parsed = parser::parse_video_path(path, Some(root));
                 let original = shelf::search_key(parsed.title.trim());
-                let consistent = parsed.season == *season_number
-                    && parsed.episode == Some(*episode_number)
-                    && parsed
-                        .year
-                        .as_deref()
-                        .is_none_or(|y| shelf::year_number(y) == year);
+                let consistent =
+                    parser::may_name(path, Some(root), *season_number, *episode_number)
+                        && parsed
+                            .year
+                            .as_deref()
+                            .is_none_or(|y| shelf::year_number(y) == year);
                 let automatic = ((verified && !*manual_match) || paired)
                     && year != 0
                     && consistent
@@ -410,9 +411,12 @@ impl SeriesLinks {
                     };
                     // The local key can represent several files. A stale or
                     // contradictory position must veto the whole association.
-                    let parsed = parser::parse_video_path(Path::new(row.file_path()), Some(root));
+                    let path = Path::new(row.file_path());
+                    let parsed = parser::parse_video_path(path, Some(root));
+                    let named =
+                        |(season, number)| parser::may_name(path, Some(root), season, number);
                     if shelf::search_key(parsed.title.trim()) != lookup.1
-                        || parsed.episode.map(|n| (parsed.season, n)) != row.episode_numbers()
+                        || !row.episode_numbers().is_some_and(named)
                         || parsed
                             .year
                             .as_deref()
@@ -460,6 +464,38 @@ impl SeriesLinks {
     pub fn identity_key(&self, record: &AxonCatalogRecord) -> Option<String> {
         let primary = record.series_group_key()?;
         Some(self.providers.get(&primary).cloned().unwrap_or(primary))
+    }
+
+    /// Consecutive episodes with one valid IMDb series ID share their
+    /// provider identity. Resolve that identity once for the run. A local
+    /// link can depend on an individual episode's eligibility, so always
+    /// use the normal per-record lookup when such a link is present.
+    pub(crate) fn visit_episode_runs<'a>(
+        &self,
+        mut rows: &[(&'a String, &'a AxonCatalogRecord)],
+        mut accept: impl FnMut(String, &[(&'a String, &'a AxonCatalogRecord)]),
+    ) {
+        while let Some(&(_, first)) = rows.first() {
+            if let AxonCatalogRecord::TvSeriesEpisode {
+                series_imdb_id: id, ..
+            } = first
+                && crate::Core::imdb_data::valid_title_id(id)
+                && let Some(primary) = self.identity_key(first)
+                && !self.local.contains_key(&primary)
+                && !self.by_year.contains_key(&primary)
+            {
+                let count = 1 + rows[1..].iter().take_while(|(_, row)| {
+                    matches!(row, AxonCatalogRecord::TvSeriesEpisode { series_imdb_id, .. } if series_imdb_id == id)
+                }).count();
+                accept(primary, &rows[..count]);
+                rows = &rows[count..];
+            } else {
+                if let Some(group) = self.key(first) {
+                    accept(group, &rows[..1]);
+                }
+                rows = &rows[1..];
+            }
+        }
     }
 
     pub fn key(&self, record: &AxonCatalogRecord) -> Option<String> {

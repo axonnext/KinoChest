@@ -183,23 +183,33 @@ fn windows_limit(kind: u32) -> usize {
     }
 }
 
+/// The kind of drive `path` is on, in the numbers of GetDriveTypeW: 2 for a removable drive, 3
+/// for a fixed one, 4 for the network, 5 for a CD or DVD, 6 for a RAM disk, 0 when it cannot be
+/// told. The server of a network path is not asked.
 #[cfg(windows)]
-fn drive_limit(path: &Path) -> usize {
+pub(crate) fn drive_type(path: &Path) -> u32 {
     use std::path::{Component, Prefix};
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetDriveTypeW(root: *const u16) -> u32;
     }
     let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return 2;
+        return 0;
     };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        // Includes ordinary and extended UNC names. Do not contact the server.
-        return 2;
-    };
-    let root = [u16::from(letter), 58, 92, 0];
-    // SAFETY: root is a NUL-terminated UTF-16 drive root, including the backslash.
-    windows_limit(unsafe { GetDriveTypeW(root.as_ptr()) })
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = [u16::from(letter), 58, 92, 0];
+            // SAFETY: root is a NUL-terminated UTF-16 drive root, including the backslash.
+            unsafe { GetDriveTypeW(root.as_ptr()) }
+        }
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => 4,
+        _ => 0,
+    }
+}
+
+#[cfg(windows)]
+fn drive_limit(path: &Path) -> usize {
+    windows_limit(drive_type(path))
 }
 
 #[cfg(target_os = "linux")]

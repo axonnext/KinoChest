@@ -97,7 +97,7 @@ export component ItemMenu inherits ContextMenuArea {
         }
         MenuSeparator { }
         MenuItem {
-            title: root.names-episode ? "Delete Entire Series…" : "Delete";
+            title: root.names-episode ? "Delete Entire Series…" : "Delete…";
             activated => {
                 root.choose("delete");
             }

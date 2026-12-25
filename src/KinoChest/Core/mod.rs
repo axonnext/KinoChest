@@ -2,6 +2,7 @@
 //! anything. The caller shows the results and supplies any decision.
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) mod air_date;
 pub(crate) mod axon_store;
 pub(crate) mod background;
 pub(crate) mod catalogue;
@@ -32,6 +33,7 @@ pub(crate) mod resources;
 pub(crate) mod scanner;
 pub(crate) mod scores;
 pub(crate) mod shelf;
+pub(crate) mod shell;
 pub(crate) mod signature;
 pub(crate) mod technical;
 #[cfg(test)]

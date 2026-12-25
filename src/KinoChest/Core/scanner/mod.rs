@@ -17,11 +17,11 @@ use crate::Core::{
     omdb::{FileFacts, SeriesInfo, unmatched_record},
     parallel::{self, Pace},
     parser::{
-        VideoExtension, is_ignored_entry_name, is_sample_or_extra, parse_video_path,
-        video_extension,
+        self, ParsedMediaFilename, VideoExtension, is_ignored_entry_name, is_sample_or_extra,
+        parse_video_path, video_extension,
     },
     release_name::series_number,
-    resources, scores,
+    resources, scores, shelf,
     signature::read_video_signature,
     tmdb::TmdbToken,
     tvdb::TvdbCredentials,
@@ -52,8 +52,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 #[cfg(all(test, unix))]
 use survey::preview_file;
 use survey::resolved;
@@ -72,6 +72,11 @@ use walkdir::WalkDir;
 /// Unmatched files are re-queried at most this often (unless the file itself changes), which
 /// keeps repeated scans of a library full of home videos inside OMDb's daily request quota.
 pub const UNMATCHED_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Before version 1.1.0 some names were read with less in them: a film's without the year of its
+/// folder, an episode's as a film's or with its season in its number. The next scan checks the
+/// matches from that time (up to 2 January 2027, UTC).
+const NAMES_SINCE: u64 = 1_798_848_000;
 
 /// Progress event emitted to the Slint UI thread during directory scanning.
 #[derive(Debug, Clone)]
@@ -104,6 +109,9 @@ pub struct SnapshotEntry {
     // A rated file need not be queried to check another copy's numbering.
     absolute_page: Option<(u64, u64, u32)>,
     pub native_episode: Option<NativeEpisode>,
+    /// Matched automatically to something else than its name says now, see
+    /// [`contradicts_folder_year`], [`names_an_episode`] and [`holds_its_season`].
+    pub misread: bool,
     /// When a scan added the video (see `AxonCatalogRecord::added_unix_secs`).
     pub added_unix_secs: u64,
 }
@@ -125,6 +133,7 @@ pub(crate) fn snapshot_with_missing(
     // Preserve input order for the bulk tree builder, including the existing
     // rule that a missing record wins when its key is also visible.
     let mut entries = Vec::with_capacity(catalog.entries.len() + missing.len());
+    let root = Path::new(&catalog.library_root);
     parallel::project(
         catalog.entries.iter().chain(missing),
         128,
@@ -152,6 +161,9 @@ pub(crate) fn snapshot_with_missing(
                         _ => None,
                     },
                     native_episode,
+                    misread: contradicts_folder_year(record, root)
+                        || names_an_episode(record, root)
+                        || holds_its_season(record, root),
                     added_unix_secs: record.added_unix_secs(),
                 },
             )
@@ -159,6 +171,57 @@ pub(crate) fn snapshot_with_missing(
         |item| entries.push(item),
     );
     entries.into_iter().collect()
+}
+
+/// Whether a film was matched to one of another year than its folder names, and has no year of its
+/// own that could be the reason: `The Thing (2011)/The Thing.mkv` as the film of 1982. A year's
+/// difference is usual between a release and its catalogue entry.
+fn contradicts_folder_year(record: &AxonCatalogRecord, root: &Path) -> bool {
+    let year = record.start_year_num();
+    if year == 0
+        || record.is_manual_match()
+        || !record.has_match()
+        || !matches!(record, AxonCatalogRecord::Movie { .. })
+    {
+        return false;
+    }
+    let path = Path::new(record.file_path());
+    let Some(folder) = path.parent().and_then(Path::file_name) else {
+        return false;
+    };
+    // Nearly every dated folder names the year of its film. Read only the others.
+    let folder = folder.to_string_lossy();
+    if !folder.bytes().any(|c| c.is_ascii_digit())
+        || (year - 1..=year + 1).any(|near| folder.contains(&near.to_string()))
+    {
+        return false;
+    }
+    let parsed = parse_video_path(path, Some(root));
+    parser::borrows_folder_year(path, &parsed)
+        && parsed
+            .year
+            .is_some_and(|named| shelf::year_number(&named).abs_diff(year) > 1)
+}
+
+/// Whether a film's name is an episode's: `Show - 05 - Title.mkv` was the film `Show` once.
+fn names_an_episode(record: &AxonCatalogRecord, root: &Path) -> bool {
+    let path = Path::new(record.file_path());
+    matches!(record, AxonCatalogRecord::Movie { .. })
+        && !record.is_manual_match()
+        && parser::may_number_an_episode(path)
+        && parse_video_path(path, Some(root)).is_episode()
+}
+
+/// Whether an episode still has the number of a name that holds its season as well: `205` in the
+/// folder of season 2. Asked about once: the season can have that many episodes.
+fn holds_its_season(record: &AxonCatalogRecord, root: &Path) -> bool {
+    record.last_lookup_unix_secs() < NAMES_SINCE
+        && !record.is_manual_match()
+        && record
+            .episode_numbers()
+            .is_some_and(|(season, number)| season.is_some_and(|s| s > 0) && number > 100)
+        && parser::split_number_of(Path::new(record.file_path()), Some(root))
+            == record.episode_numbers().map(|(_, number)| number)
 }
 
 /// Everything a scan needs, all owned and `Send`.
@@ -261,6 +324,9 @@ pub struct ScanResult {
     pub tvdb_problem: Option<String>,
     /// First TMDB problem met, free of the token.
     pub tmdb_problem: Option<String>,
+    /// The library is on a FAT32 or exFAT drive (see `media_identity`): the numbers saved for
+    /// its videos mean nothing there, and the merge drops them.
+    pub without_numbers: bool,
 }
 
 impl ScanResult {
@@ -343,7 +409,7 @@ fn observed_fingerprint(path: &Path, follow: bool) -> Option<FileFingerprint> {
             .open(path)
         {
             let stamp = metadata_stamp(&file.metadata().ok()?)?;
-            return Some(stamp.with_object(media_identity::file_key(&file).ok()));
+            return Some(stamp.with_object(media_identity::lasting_key(path, &file)));
         }
     }
     // Unix returns both pieces in one stat. If a Windows drive only supports
@@ -354,7 +420,12 @@ fn observed_fingerprint(path: &Path, follow: bool) -> Option<FileFingerprint> {
         fs::symlink_metadata(path)
     }
     .ok()?;
-    metadata_stamp(&meta)
+    let stamp = metadata_stamp(&meta)?;
+    Some(if media_identity::numbers_last_below(path) {
+        stamp
+    } else {
+        stamp.content_stamp()
+    })
 }
 
 /// A newly available file number can strengthen a matching stamp. A number
@@ -422,7 +493,72 @@ fn looked_up_again(entry: &SnapshotEntry, unchanged: bool, asking: Asking) -> bo
                 || tvdb_never_asked
                 || tmdb_never_asked));
     let imdb_due = entry.omdb_pending && asking.omdb_key;
-    !entry.manual && asking.any_key && (!unchanged || retry_due || imdb_due)
+    // When the services know nothing of that name, the match stays and is checked weekly.
+    let name_due = entry.misread
+        && (entry.last_lookup_unix_secs < NAMES_SINCE
+            || entry.last_lookup_unix_secs > asking.now
+            || asking.now - entry.last_lookup_unix_secs >= UNMATCHED_RETRY_SECS);
+    !entry.manual && asking.any_key && (!unchanged || retry_due || imdb_due || name_due)
+}
+
+/// The names of a library's videos, read together with the folders they are in.
+struct VideoNames<'a> {
+    files: &'a [WalkFile<'a>],
+    root: &'a Path,
+    /// The season folders looked through so far, and whether each numbers its episodes one by
+    /// one past a hundred.
+    counted: Mutex<HashMap<String, bool>>,
+}
+
+impl<'a> VideoNames<'a> {
+    fn new(files: &'a [WalkFile<'a>], root: &'a Path) -> Self {
+        Self {
+            files,
+            root,
+            counted: Mutex::default(),
+        }
+    }
+
+    /// The videos in a folder (its key ends with `/`) and in the folders below it.
+    fn below<'f>(&self, folder: &'f str) -> impl Iterator<Item = &'a WalkFile<'a>> + use<'a, 'f> {
+        let start = self
+            .files
+            .partition_point(|other| other.key.as_str() < folder);
+        self.files[start..]
+            .iter()
+            .take_while(move |other| other.key.starts_with(folder))
+    }
+
+    /// Two things a name says depend on the files beside it. A number such as 205 in the folder
+    /// of season 2 is episode 5, unless the folder numbers more than a hundred episodes one by
+    /// one. And the year of a show's folder says nothing about a film beside its episodes:
+    /// `Fargo (2014)/Fargo.mkv` is not a film of 2014.
+    fn read(&self, file: &WalkFile<'_>) -> ParsedMediaFilename {
+        let folder = file.key.rfind('/').map_or("", |end| &file.key[..=end]);
+        let mut parsed = parser::parse_beside(&file.path, Some(self.root), || {
+            let counted = || self.counted.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&known) = counted().get(folder) {
+                return known;
+            }
+            let found = self
+                .below(folder)
+                .filter(|other| !other.key[folder.len()..].contains('/'))
+                .any(|other| parser::counts_singly(&other.path, Some(self.root)));
+            counted().insert(folder.to_owned(), found);
+            found
+        });
+        if parser::borrows_folder_year(&file.path, &parsed) {
+            let title = shelf::search_key(&parsed.title);
+            let beside_episodes = self.below(folder).any(|other| {
+                let other = parse_video_path(&other.path, Some(self.root));
+                other.is_episode() && shelf::search_key(&other.title) == title
+            });
+            if beside_episodes {
+                parsed.year = None;
+            }
+        }
+        parsed
+    }
 }
 
 /// Refresh the path of a cached record without treating an unidentified replacement
@@ -466,11 +602,31 @@ where
 }
 
 /// [`scan_directory`] with the services to ask.
-pub(crate) fn scan_with<F>(req: ScanRequest, lookup: Lookup, on_progress: F) -> ScanResult
+pub(crate) fn scan_with<F>(mut req: ScanRequest, lookup: Lookup, on_progress: F) -> ScanResult
 where
     F: FnMut(ScanProgressEvent),
 {
-    scan_inner(&req, lookup, on_progress)
+    let without_numbers = drop_numbers(&mut req, &mut HiddenSnapshot::new());
+    let mut result = scan_inner(&req, lookup, on_progress);
+    result.without_numbers = without_numbers;
+    result
+}
+
+/// A library on a drive whose file numbers do not last can still have some: earlier versions
+/// saved them, and it can have come from another drive. Compared with them, no video would be
+/// the one it was. Leave them out, so that size and time decide.
+fn drop_numbers(req: &mut ScanRequest, hidden: &mut HiddenSnapshot) -> bool {
+    if req.cancel.load(Ordering::Relaxed) || !media_identity::numbers_change(&req.folder) {
+        return false;
+    }
+    let saved = req
+        .snapshot
+        .values_mut()
+        .map(|entry| &mut entry.fingerprint);
+    for fingerprint in saved.chain(hidden.values_mut().map(|(fingerprint, _)| fingerprint)) {
+        *fingerprint = fingerprint.content_stamp();
+    }
+    true
 }
 
 pub(crate) type HiddenSnapshot = BTreeMap<String, (FileFingerprint, u64)>;
@@ -489,8 +645,8 @@ pub(crate) fn hidden_snapshot(hidden: &BTreeMap<String, AxonCatalogRecord>) -> H
 /// Hidden extras are not scan targets or candidates for pruning. A new name
 /// for a previously catalogued extra can still be a verified rename.
 pub(crate) fn scan_with_hidden<F>(
-    req: ScanRequest,
-    hidden: HiddenSnapshot,
+    mut req: ScanRequest,
+    mut hidden: HiddenSnapshot,
     verified_root: bool,
     on_progress: F,
 ) -> ScanResult
@@ -500,6 +656,7 @@ where
     if !req.ignore_samples || (hidden.is_empty() && req.snapshot.is_empty()) {
         return scan_directory(req, on_progress);
     }
+    let without_numbers = drop_numbers(&mut req, &mut hidden);
     let lookup = Lookup::new(
         req.api_key.clone(),
         req.tvdb.clone(),
@@ -508,6 +665,7 @@ where
     );
     let workers = scan_readers(&req);
     let mut result = scan_inner_with(&req, lookup, on_progress, workers);
+    result.without_numbers = without_numbers;
     moves_into_extras(&req, &hidden, verified_root, &mut result, workers);
     moves_from_extras(&req, &hidden, verified_root, &mut result, workers);
     result.cancelled |= req.cancel.load(Ordering::Relaxed);
@@ -987,8 +1145,9 @@ where
     // Potential move destinations are always read again at their own turn,
     // even if the worker already knows the filename and the earlier stamp.
     let targets = std::mem::take(&mut result.linked_targets);
+    let names = VideoNames::new(&files, &req.folder);
     let prepare = |file: &WalkFile<'_>| {
-        let (key, path, saved) = (&file.key, &file.path, file.saved);
+        let (key, saved) = (&file.key, file.saved);
         let observed = if let Some(entry) = saved {
             checked_survivors.then(|| {
                 survivor_fingerprints
@@ -1009,10 +1168,7 @@ where
                     asking,
                 )
         });
-        (
-            observed,
-            parse.then(|| parse_video_path(path, Some(&req.folder))),
-        )
+        (observed, parse.then(|| names.read(file)))
     };
     {
         // After a complete move pass every file already has an observation,
@@ -1214,7 +1370,7 @@ where
             if let Some(value) = parsed_name {
                 let _ = memo.set(value);
             }
-            let read_name = || memo.get_or_init(|| parse_video_path(path, Some(&req.folder)));
+            let read_name = || memo.get_or_init(|| names.read(file));
             let parsed = needs_lookup.then(read_name);
             let may_ask = to_rate.is_some()
                 || native_episode.is_some()

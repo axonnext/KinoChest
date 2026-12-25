@@ -12,7 +12,7 @@ use super::{
 };
 use crate::Core::{
     imdb_data::{self, Progress, SearchResults, SearchScope, unsorted},
-    models::{AxonCatalogRecord, AxonDirectoryCatalog},
+    models::{AppConfig, AxonCatalogRecord, AxonDirectoryCatalog},
     tmdb::TmdbToken,
 };
 use slint::ComponentHandle;
@@ -28,9 +28,22 @@ use std::{
 #[derive(Default)]
 pub(super) struct ImdbState {
     pub(super) running: Option<Arc<AtomicBool>>,
+    /// Whether it also asks TMDB or OMDb, with the keys there were when it started.
+    asks_tmdb: bool,
+    asks_omdb: bool,
     /// Per-file explanations from the last completed manual rating check.
     /// These apply only to this open library and are never written to disk.
     pub(super) notes: imdb_data::RatingNotes,
+}
+
+#[cfg(test)]
+impl ImdbState {
+    /// A search that never ends by itself, for the tests of what else goes on meanwhile.
+    pub(super) fn start_as_if(&mut self, cancel: Arc<AtomicBool>, omdb: bool, tmdb: bool) {
+        self.running = Some(cancel);
+        self.asks_omdb = omdb;
+        self.asks_tmdb = tmdb;
+    }
 }
 
 pub(super) fn register(ui: &MainWindow) {
@@ -100,6 +113,20 @@ pub(super) fn stop(ui: &MainWindow, st: &mut AppState) {
         imdb.set_progress("".into());
         schedule_pending_rescan(ui, st);
     }
+}
+
+/// What is said when a search ends because of [`retire_keys`].
+pub(super) const KEY_CHANGED: &str = "The IMDb search was cancelled because a key changed.";
+
+/// Ends a running search if it asks a service with a key that has changed since `before`.
+pub(super) fn retire_keys(ui: &MainWindow, st: &mut AppState, before: &AppConfig) -> bool {
+    let changed = (st.imdb.asks_omdb && before.omdb_api_key != st.config.omdb_api_key)
+        || (st.imdb.asks_tmdb && before.tmdb_read_access_token != st.config.tmdb_read_access_token);
+    let stops = changed && st.imdb.running.is_some();
+    if stops {
+        stop(ui, st);
+    }
+    stops
 }
 
 pub(super) fn busy(st: &AppState) -> bool {
@@ -677,9 +704,11 @@ fn start(ui: &MainWindow, generation: u64, plan: Plan) {
         BTreeMap::new()
     };
     let catalog_path = st.catalog_path.clone();
-    let providers = (plan.genre_checks > 0 || plan.ratings > 0).then(|| {
+    let asks_tmdb = plan.genre_checks > 0;
+    let asks_omdb = asks_tmdb || plan.ratings > 0;
+    let providers = asks_omdb.then(|| {
         (
-            TmdbToken::new(if plan.genre_checks > 0 {
+            TmdbToken::new(if asks_tmdb {
                 &st.config.tmdb_read_access_token
             } else {
                 ""
@@ -719,6 +748,8 @@ fn start(ui: &MainWindow, generation: u64, plan: Plan) {
         }
     }) {
         st.imdb.running = Some(cancel);
+        st.imdb.asks_tmdb = asks_tmdb;
+        st.imdb.asks_omdb = asks_omdb;
         let imdb = ui.global::<ImdbData>();
         imdb.set_matches_active(plan.scope == SearchScope::Unmatched);
         imdb.set_episodes_active(plan.scope == SearchScope::Episodes);

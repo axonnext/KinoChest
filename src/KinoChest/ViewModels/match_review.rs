@@ -7,6 +7,7 @@ use super::{
     imdb_search, in_background,
     menus::open_link,
     metadata::{MetadataRefresh, refresh_metadata, stop_enrichment},
+    rematch::dated_parts,
     saving::{keep_open_after_skips, save_record_edits},
     scan::schedule_pending_rescan,
     selection::ViewSelection,
@@ -204,13 +205,30 @@ fn install_rows(ui: &MainWindow, mut rows: Vec<MovieSuggestion>) {
     filter_review(ui, 0, "");
 }
 
+// Only a complete title and its own date identify a production. Never
+// admit a different proposal through a stale folder or an ID in its details.
+fn production_label(name: &str, start: &str, end: Option<&str>) -> String {
+    match end {
+        Some(last) => format!("{name} ({start} - {last})"),
+        None => format!("{name} ({start})"),
+    }
+}
+
+fn production_key(text: &str) -> String {
+    let folded = shelf::title_search_key(text.trim());
+    if let Some((name, start, end)) = dated_parts(&folded) {
+        return production_label(name, start, end);
+    }
+    folded
+}
+
 enum ReviewSearch {
     Imdb(String),
     File(Option<SharedString>),
     Filename(String),
     DatedTitle {
         label: String,
-        series_range: Option<String>,
+        literal: String,
     },
     Text {
         folded: String,
@@ -291,28 +309,11 @@ impl ReviewSearch {
 
     fn text(folded: String) -> Self {
         let title_text = shelf::title_search_key(&folded);
-        // A full production label refers to the suggested title. An old
-        // folder name or the end of a longer title can give the wrong year.
-        if let Some((name, years)) = title_text
-            .strip_suffix(')')
-            .and_then(|q| q.rsplit_once(" ("))
-            && !name.trim().is_empty()
-        {
-            let is_year = |year: &str| shelf::first_year(year) == Some(year);
-            // A pasted date range may use a typographic dash or no
-            // spaces. Normalise only the series dates. Keep the literal
-            // query for titles such as an episode named “1914–1918”.
-            let series_range = years.split_once(['-', '–', '—']).and_then(|(first, last)| {
-                let (first, last) = (first.trim(), last.trim());
-                (is_year(first) && (is_year(last) || last == "present"))
-                    .then(|| format!("{} ({first} - {last})", name.trim_end()))
-            });
-            if is_year(years) || series_range.is_some() {
-                return Self::DatedTitle {
-                    label: title_text,
-                    series_range,
-                };
-            }
+        if let Some((name, start, end)) = dated_parts(&title_text) {
+            return Self::DatedTitle {
+                label: production_label(name, start, end),
+                literal: title_text,
+            };
         }
         let tv = TvSearch::new(&folded);
         Self::Text {
@@ -332,18 +333,17 @@ impl ReviewSearch {
                 .any(|word| word.eq_ignore_ascii_case(id)),
             Self::File(key) => key.as_ref() == Some(&row.file),
             Self::Filename(name) => same_filename(&row.file, name),
-            Self::DatedTitle {
-                label,
-                series_range,
-            } => {
+            Self::DatedTitle { label, literal } => {
                 if !row.television {
-                    return shelf::title_search_key(&row.title) == *label;
+                    return production_key(&row.title) == *label;
                 }
-                shelf::names_series_start(label, &row.show_title, &row.show_years)
-                    || shelf::title_search_key(&format!("{} ({})", row.show_title, row.show_years))
-                        == series_range.as_deref().unwrap_or(label)
-                    || shelf::title_search_key(&row.episode_title) == *label
-                    || shelf::title_search_key(&row.show_title) == *label
+                shelf::title_search_key(&row.episode_title) == *literal
+                    || shelf::title_search_key(&row.show_title) == *literal
+                    || production_key(&models::movie_display_title(
+                        &row.show_title,
+                        &row.show_years,
+                    )) == *label
+                    || shelf::names_series_start(label, &row.show_title, &row.show_years)
             }
             Self::Text {
                 folded,
@@ -354,12 +354,14 @@ impl ReviewSearch {
                     |field: &str| shelf::title_search_key(field).contains(title_text.as_str());
                 let contains = |field: &str| shelf::search_key(field).contains(folded.as_str());
                 if !row.television {
-                    // A numeric title such as "1917" can occur inside an
-                    // unrelated IMDb ID, running time or rating. Keep title
-                    // and filename matches, and require "tt" for ID fragments.
+                    if *tv == TvSearch::NumericTitle {
+                        let title = row.title.trim();
+                        let (name, year, _) = dated_parts(title).unwrap_or((title, "", None));
+                        return year == folded || title_contains(name);
+                    }
                     return title_contains(&row.title)
                         || contains(&row.file)
-                        || (*tv != TvSearch::NumericTitle && contains(&row.detail));
+                        || contains(&row.detail);
                 }
                 // Never fall back to a bare code in a filename, a generated caption,
                 // an IMDb identifier or a score. A title like “24” remains searchable.
@@ -909,8 +911,57 @@ mod tests {
     use crate::MainWindow::offscreen::offscreen_window;
     use crate::ViewModels::{
         browse::rows::build_catalog_view, details::page::build_details_state,
-        series::page::build_series_panel, with_notices,
+        series::page::build_series_panel, session::Session, with_notices,
     };
+
+    #[test]
+    fn a_changed_key_leaves_an_open_review_and_its_ticks() {
+        let session = Session::start("key-review");
+        let ui = &session.ui;
+        let mut theirs = {
+            let rc = app();
+            let mut st = rc.borrow_mut();
+            let review = Review::new(
+                st.catalog_generation,
+                &st.catalog,
+                &st.hidden_extras,
+                Vec::new(),
+                Vec::new(),
+            );
+            st.review.open = Some(review);
+            st.config.clone()
+        };
+        let page = ui.global::<ReviewData>();
+        install_rows(ui, vec![MovieSuggestion::default()]);
+        let rows = page.get_suggestions();
+        let ticked = MovieSuggestion {
+            selected: true,
+            ..rows.row_data(0).unwrap()
+        };
+        rows.set_row_data(0, ticked);
+        page.set_selected_count(1);
+        page.set_shown(true);
+
+        // Someone else writes another key into the settings file.
+        theirs.omdb_api_key = "another".into();
+        use_settings(ui, theirs, None, false);
+        assert!(page.get_shown());
+        assert!(page.get_suggestions().row_data(0).unwrap().selected);
+        assert_eq!(page.get_selected_count(), 1);
+        {
+            let rc = app();
+            let st = rc.borrow();
+            assert_eq!(st.config.omdb_api_key, "another");
+            assert!(st.review.open.is_some());
+            // The scan that uses the key comes when the review is closed.
+            assert!(st.scan.active.is_none() && st.scan.again);
+        }
+        assert!(
+            ui.get_status_text().ends_with(
+                "Rescan queued. It will start after the IMDb search and any match review."
+            )
+        );
+    }
 
     #[test]
     fn follow_up_scan_reports_checked_choices_without_a_stale_unmatched_total() {
@@ -1968,6 +2019,78 @@ mod tests {
         ui.global::<ReviewData>()
             .invoke_filter_rows(1, "orth.mkv".into());
         assert_eq!(visible(), [2, 3]);
+    }
+
+    #[test]
+    fn review_dated_labels_do_not_select_remakes_or_stale_folders() {
+        let row = |source_index, name: &str, years: &str, television: bool| MovieSuggestion {
+            source_index,
+            television,
+            title: format!("{name} ({years})").into(),
+            show_title: if television { name.into() } else { "".into() },
+            show_years: if television { years.into() } else { "".into() },
+            file: format!("River [2004]/River (2004)/Video {source_index}.mkv").into(),
+            ..Default::default()
+        };
+        let all = ModelRc::new(VecModel::from(vec![
+            row(0, "River", "2004", false),
+            row(1, "East River", "2004", false),
+            row(2, "River", "2021", false),
+            row(3, "River [2004]", "2004 - 2009", true),
+            row(4, "East River", "2004 - 2009", true),
+            row(5, "River", "2021", true),
+            row(6, "1917", "2019", false),
+            row(7, "River", "2004 - Present", true),
+        ]));
+        for (term, expected) in [
+            ("River [2004]", vec![0, 3, 7]),
+            ("RIVER (2004)", vec![0, 3, 7]),
+            ("River [2004–2009]", vec![3]),
+            ("River (2004—present)", vec![7]),
+            ("River [2021]", vec![2, 5]),
+            ("1917 [2019]", vec![6]),
+        ] {
+            let (shown, _) = filtered_rows(all.clone(), 0, term, 0, "");
+            let next = revise_shown(&all, &shown, true).unwrap();
+            assert_eq!(
+                next.iter()
+                    .filter(|r| r.selected)
+                    .map(|r| r.source_index)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{term}"
+            );
+        }
+        assert_eq!(
+            filtered_rows(all, 0, "River [2009]", 0, "").0.row_count(),
+            0
+        );
+    }
+    #[test]
+    fn numeric_movie_queries_in_review_do_not_hit_fragments_of_a_release_year() {
+        let all = ModelRc::new(VecModel::from(vec![
+            MovieSuggestion {
+                title: "Dune (2024)".into(),
+                file: "Dune.2024.mkv".into(),
+                detail: "tt1234524 · 124 min".into(),
+                ..Default::default()
+            },
+            MovieSuggestion {
+                source_index: 1,
+                title: "24 Hours (2012)".into(),
+                ..Default::default()
+            },
+        ]));
+        for (query, expected) in [
+            ("24", 1),
+            ("2024", 0),
+            ("Dune.2024.mkv", 0),
+            ("tt1234524", 0),
+        ] {
+            let (shown, _) = filtered_rows(all.clone(), 1, query, 0, "");
+            assert_eq!(shown.row_count(), 1, "{query}");
+            assert_eq!(shown.row_data(0).unwrap().source_index, expected, "{query}");
+        }
     }
 
     #[test]

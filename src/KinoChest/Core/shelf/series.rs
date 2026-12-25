@@ -30,14 +30,98 @@ fn unnamed_extras_season(key: &str, row: &AxonCatalogRecord) -> bool {
 }
 
 fn file_kind(key: &str) -> VideoKind {
-    parser::video_kind(std::path::Path::new(key), std::path::Path::new(""))
+    parser::episode_kind(key)
 }
 
 fn playback_kind(key: &str, row: &AxonCatalogRecord) -> VideoKind {
     playback_for(key, row, file_kind(key))
 }
 
+// A real episode can end in a marker word, for example “The Trailer”.
+// Require its complete multiword title and matching episode position.
+// Folder markers and explicit companion suffixes still take precedence.
+fn named_episode_not_clip(key: &str, row: &AxonCatalogRecord) -> bool {
+    let AxonCatalogRecord::TvSeriesEpisode {
+        episode_name,
+        season_number: Some(season),
+        episode_number,
+        ..
+    } = row
+    else {
+        return false;
+    };
+    let path = std::path::Path::new(key);
+    let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let mut words = episode_name.split_whitespace().rev();
+    let Some(last) = words.next() else {
+        return false;
+    };
+    if !parser::EXTRA_LAST_TOKENS
+        .iter()
+        .any(|marker| marker.eq_ignore_ascii_case(last))
+        || words.next().is_none()
+    {
+        return false;
+    }
+    let mut file = stem.rsplit([' ', '.', '_']).filter(|w| !w.is_empty());
+    if !episode_name.split_whitespace().rev().all(|word| {
+        file.next()
+            .is_some_and(|part| part.eq_ignore_ascii_case(word))
+    }) {
+        return false;
+    }
+    if stem
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sample-"))
+        || parser::video_kind(
+            &path.with_file_name("episode.mkv"),
+            std::path::Path::new(""),
+        ) != VideoKind::Regular
+    {
+        return false;
+    }
+    if file.next().and_then(release_name::explicit_season_episode)
+        == Some((*season, *episode_number))
+    {
+        return true;
+    }
+    // A spaced dash or a number within a season folder can introduce
+    // the same title. Require the parser to confirm the entire position.
+    let parsed = parser::parse_video_path(path, None);
+    parsed.season == Some(*season)
+        && parsed.episode == Some(*episode_number)
+        && parsed
+            .episode_title
+            .as_deref()
+            .is_some_and(|title| title.eq_ignore_ascii_case(episode_name.trim()))
+}
+
+#[test]
+fn a_confirmed_full_episode_title_ending_in_trailer_remains_playable() {
+    let mut row = crate::Core::fixtures::episode("tt1000001", "2004", 2, 5);
+    if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut row {
+        *episode_name = "The Trailer".into();
+    }
+    assert_eq!(
+        playback_kind("Show/Show.S02E05.The.Trailer.mkv", &row),
+        VideoKind::Regular
+    );
+    for key in [
+        "Show/Show.S02E05.trailer.mkv",
+        "Show/Trailers/Show.S02E05.The.Trailer.mkv",
+        "Show/Show.S02E06.The.Trailer.mkv",
+        "Show/Show.S02E05.The.Trailer-trailer.mkv",
+    ] {
+        assert_eq!(playback_kind(key, &row), VideoKind::Clip, "{key}");
+    }
+}
+
 fn playback_for(key: &str, row: &AxonCatalogRecord, kind: VideoKind) -> VideoKind {
+    if kind == VideoKind::Clip && named_episode_not_clip(key, row) {
+        return VideoKind::Regular;
+    }
     if kind == VideoKind::ExtrasFolder
         && (matches!(row.episode_numbers(), Some((Some(0), 1..)))
             || matches!(row, AxonCatalogRecord::TvSeriesEpisode { show_name, .. }
@@ -331,15 +415,37 @@ pub fn series_episodes<'a>(
 /// Preserve the first name in episode order, skipping incomplete records that have an ID
 /// but no title. This keeps the series searchable even when episode one has no name.
 pub fn series_name<'a>(episodes: impl IntoIterator<Item = &'a AxonCatalogRecord>) -> &'a str {
+    series_name_source(episodes).0
+}
+
+fn series_name_source<'a>(
+    episodes: impl IntoIterator<Item = &'a AxonCatalogRecord>,
+) -> (&'a str, &'a str) {
     episodes
         .into_iter()
         .find_map(|record| match record {
-            AxonCatalogRecord::TvSeriesEpisode { show_name, .. } if !scores::missing(show_name) => {
-                Some(show_name.trim())
-            }
+            AxonCatalogRecord::TvSeriesEpisode {
+                show_name,
+                year_display,
+                ..
+            } if !scores::missing(show_name) => Some((show_name.trim(), year_display.as_str())),
             _ => None,
         })
         .unwrap_or_default()
+}
+
+/// A provider name can come from an older lookup than the current
+/// premiere. Strip only a date confirmed by that name's own record.
+pub(super) fn series_alias<'a>(name: &'a str, saved: &str, current: &str) -> &'a str {
+    if name.ends_with([')', ']'])
+        && !current.is_empty()
+        && saved != current
+        && first_year(saved) != first_year(current)
+    {
+        title_without_year(name, year_number(saved))
+    } else {
+        name
+    }
 }
 
 /// Use the same episodes for a show's name, years and progress. An
@@ -349,18 +455,18 @@ fn heading_from<'a>(
     episodes: &[(&String, &'a AxonCatalogRecord)],
     primary: &[(&String, &'a AxonCatalogRecord)],
 ) -> (&'a str, bool, &'a str) {
-    let mut name = series_name(primary.iter().map(|(_, row)| *row));
+    let (mut name, mut saved) = series_name_source(primary.iter().map(|(_, row)| *row));
     let mut years = series_year_display(primary.iter().map(|(_, row)| *row));
     if primary.len() != episodes.len() {
         if name.is_empty() {
-            name = series_name(episodes.iter().map(|(_, row)| *row));
+            (name, saved) = series_name_source(episodes.iter().map(|(_, row)| *row));
         }
         if years.is_empty() {
             years = series_year_display(episodes.iter().map(|(_, row)| *row));
         }
     }
     if !name.is_empty() {
-        return (name, false, years);
+        return (series_alias(name, saved, years), false, years);
     }
     let filename = primary
         .iter()
@@ -369,6 +475,45 @@ fn heading_from<'a>(
         .find(|name| !name.trim().is_empty())
         .unwrap_or_default();
     (filename, true, years)
+}
+
+/// A mixed group can have a regular episode that supersedes an earlier
+/// trailer. In that case, or if the heading needs a filename, use the
+/// complete playback pass to decide which episodes supply its metadata.
+pub(super) fn uniform_heading_and_shelf<'a>(
+    episodes: &[(&String, &'a AxonCatalogRecord)],
+) -> Option<((&'a str, bool, &'a str), String)> {
+    let (&(_, first), rest) = episodes.split_first()?;
+    let AxonCatalogRecord::TvSeriesEpisode {
+        show_name,
+        year_display,
+        ..
+    } = first
+    else {
+        return None;
+    };
+    if scores::missing(show_name)
+        || !rest.iter().all(|&(_, row)| {
+            let AxonCatalogRecord::TvSeriesEpisode {
+                show_name: name,
+                year_display: year,
+                ..
+            } = row
+            else {
+                return false;
+            };
+            name == show_name
+                && year == year_display
+                && row.shelf_genre() == first.shelf_genre()
+                && row.details().genre == first.details().genre
+        })
+    {
+        return None;
+    }
+    let one = &episodes[..1];
+    let mut genres = SeriesGenres::default();
+    genres.include(first, false, false);
+    Some((heading_from(one, one), genres.shelf()))
 }
 
 /// Fix Match displays a title and count from the same ordered episode list.

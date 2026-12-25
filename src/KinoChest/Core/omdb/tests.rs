@@ -584,7 +584,7 @@ fn fix_match_distinguishes_broken_titles_from_game_only_results() {
     let client = OmdbClient::with_endpoint("key".into(), None, endpoint, true);
     assert!(matches!(
         client.search_candidates("Matrix", None),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     assert!(client.search_candidates("Matrix", None).unwrap().is_empty());
     let choices = client.search_candidates("Matrix", None).unwrap();
@@ -667,7 +667,7 @@ fn repeated_episode_ids_across_seasons_force_a_fresh_absolute_count() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, endpoint, true);
     assert!(matches!(
         client.overall_episode("tt1000001", 2),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     assert_eq!(
         client.overall_episode("tt1000001", 2).unwrap(),
@@ -686,7 +686,7 @@ fn sparse_episode_details_cannot_borrow_the_previous_seasons_finale() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, endpoint, true);
     assert!(matches!(
         client.episode_by_number("tt1000001", None, 2),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
 }
 
@@ -699,7 +699,7 @@ fn duplicate_season_positions_are_rejected_even_without_imdb_ids() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, endpoint, true);
     assert!(matches!(
         client.season_length("tt1000001", 1),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     assert_eq!(
         client.season_length("tt1000001", 1).unwrap(),
@@ -736,7 +736,7 @@ fn a_sparse_season_cannot_lend_another_episodes_id() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, base, true);
     assert!(matches!(
         client.episode_by_number("tt1000001", None, 1),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     let corrected = client
         .episode_by_number("tt1000001", None, 1)
@@ -759,7 +759,7 @@ fn absolute_episode_details_must_match_the_season_listing() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, endpoint, true);
     assert!(matches!(
         client.episode_by_number("tt1000001", None, 2),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     let episode = client
         .episode_by_number("tt1000001", None, 2)
@@ -970,7 +970,7 @@ fn rejected_movie_and_episode_details_can_be_corrected_within_a_scan() {
     let mut client = OmdbClient::with_endpoint("key".into(), None, format!("{base}/"), true);
     assert!(matches!(
         client.searched_title("tt0133093", "movie", Some("1999"), "matrix"),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     let corrected = client
         .searched_title("tt0133093", "movie", Some("1999"), "matrix")
@@ -978,7 +978,7 @@ fn rejected_movie_and_episode_details_can_be_corrected_within_a_scan() {
     assert_eq!(corrected.year.as_deref(), Some("1999"));
     assert!(matches!(
         client.episode_rating_by_id("tt0959621", "tt0903747"),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     for _ in 0..2 {
         assert_eq!(
@@ -1370,7 +1370,7 @@ fn a_conflicting_search_detail_is_retried_before_caching_the_series() {
     for _ in 0..2 {
         assert!(matches!(
             client.numbered_title("Harbour 3"),
-            Err(OmdbError::Transient(_))
+            Err(OmdbError::InvalidRecord(_))
         ));
     }
     assert_eq!(
@@ -1559,7 +1559,7 @@ fn a_missing_franchise_entry_cannot_promote_a_later_film() {
     let parsed = movie_parsed("Saga 1", None);
     assert!(matches!(
         client.resolve_media_record(&parsed, facts(), 7),
-        Err(OmdbError::Transient(_))
+        Err(OmdbError::InvalidRecord(_))
     ));
     let (film, _) = client.resolve_media_record(&parsed, facts(), 8).unwrap();
     assert_eq!(imdb_id_of(&film), "tt1000001");

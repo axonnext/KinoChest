@@ -6,11 +6,11 @@ use super::{
     app, begin_dialog,
     browse::refresh_recent_if_due,
     covers::{use_cover_size, use_poster_keys},
-    end_dialog, in_background,
+    end_dialog, imdb_search, in_background,
     library::{OpenedBy, cancel_pending_load, close_library, request_open_library, sync_libraries},
-    metadata::stop_enrichment,
+    metadata::retire_keys,
     refresh, refresh_view,
-    scan::start_scan,
+    scan::{put_off_rescan, start_scan},
     set_status,
     transfer::CatalogueTask,
     visibility::update_extra_visibility,
@@ -427,8 +427,9 @@ pub(super) fn use_settings(
         || ours.tvdb_pin != st.config.tvdb_pin
         || ours.tmdb_read_access_token != st.config.tmdb_read_access_token;
     let filter_changed = ours.ignore_samples_and_trailers != st.config.ignore_samples_and_trailers;
+    let mut search_stopped = false;
     if keys_changed {
-        stop_enrichment(ui, &mut st);
+        search_stopped = retire_keys(ui, &mut st, &ours);
         ui.global::<RematchData>().invoke_credentials_changed();
     }
     if ours.omdb_api_key != st.config.omdb_api_key
@@ -520,13 +521,28 @@ pub(super) fn use_settings(
             );
         }
     }
+    if other_library.is_none()
+        && let Some(put_off) = put_off_rescan(&mut st)
+    {
+        drop(st);
+        set_status(ui, format!("{message} {put_off}"));
+        return;
+    }
     // Shown with what the opening or the scan reports.
     st.notices.push(message);
     drop(st);
     match other_library {
         Some(folder) => request_open_library(ui, folder, look_up, OpenedBy::Chosen),
-        None => start_scan(ui, false),
+        None => scan_with_new_settings(ui, search_stopped),
     }
+}
+
+/// Changed keys and a changed filter take effect with a scan of the open library.
+fn scan_with_new_settings(ui: &MainWindow, search_stopped: bool) {
+    if search_stopped {
+        set_status(ui, imdb_search::KEY_CHANGED);
+    }
+    start_scan(ui, false);
 }
 
 // Check when the picker closes and again when its file read finishes. A newer
@@ -615,8 +631,9 @@ fn put_settings_to_use(ui: &MainWindow, entered: EnteredSettings, written: &[Set
     if keys_changed || filter_changed {
         sync_add_preview(ui, &mut st);
     }
+    let mut search_stopped = false;
     if keys_changed {
-        stop_enrichment(ui, &mut st);
+        search_stopped = retire_keys(ui, &mut st, &before);
         ui.global::<RematchData>().invoke_credentials_changed();
     }
     if filter_changed {
@@ -649,8 +666,13 @@ fn put_settings_to_use(ui: &MainWindow, entered: EnteredSettings, written: &[Set
     // A new or changed key is put to use at once: the open library is scanned, so the titles
     // not yet identified are looked up with it (no Rescan needed). The scan's own status
     // replaces "Saving settings…"; a save that cannot even be queued is reported with the scan's
-    // result.
-    let look_up_now = (keys_changed || filter_changed) && st.catalog_folder.is_some();
+    // result. Only a search that goes on and an open Review Matches come first: their results
+    // are for the library as it is, so the scan waits and the save's outcome says so.
+    let mut look_up_now = (keys_changed || filter_changed) && st.catalog_folder.is_some();
+    if look_up_now && let Some(put_off) = put_off_rescan(&mut st) {
+        st.notices.push(put_off.to_string());
+        look_up_now = false;
+    }
     let saved = queue_config_save(&mut st, !look_up_now);
     if look_up_now {
         if let Err(err) = saved {
@@ -659,7 +681,7 @@ fn put_settings_to_use(ui: &MainWindow, entered: EnteredSettings, written: &[Set
             ));
         }
         drop(st);
-        start_scan(ui, false);
+        scan_with_new_settings(ui, search_stopped);
         return;
     }
     match saved {
@@ -820,8 +842,125 @@ pub(super) fn keep_pending_settings(ui: &MainWindow, st: &mut AppState) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::session::Session, *};
     use crate::Core::models::LibraryEntry;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    /// Save in Settings, after `change` of what is in use.
+    fn save(ui: &MainWindow, change: impl FnOnce(&mut EnteredSettings)) {
+        let mut entered = {
+            let rc = app();
+            let config = &rc.borrow().config;
+            EnteredSettings {
+                omdb_api_key: config.omdb_api_key.clone(),
+                tvdb_api_key: config.tvdb_api_key.clone(),
+                tvdb_pin: config.tvdb_pin.clone(),
+                tmdb_token: config.tmdb_read_access_token.clone(),
+                auto_scan: config.auto_scan_on_startup,
+                ignore_samples: config.ignore_samples_and_trailers,
+                dark_mode: config.dark_mode,
+                large_covers: config.large_covers,
+            }
+        };
+        change(&mut entered);
+        put_settings_to_use(ui, entered, &[]);
+    }
+
+    /// The save has reached the settings file.
+    fn saved(ui: &MainWindow) {
+        let config = {
+            let rc = app();
+            let mut st = rc.borrow_mut();
+            let number = st.settings.pending.take().unwrap();
+            st.settings.changes.written(number);
+            st.config.clone()
+        };
+        use_settings(ui, config, None, true);
+    }
+
+    #[test]
+    fn a_changed_filter_waits_for_a_running_search() {
+        let session = Session::start("filter-search");
+        let ui = &session.ui;
+        let search = Arc::new(AtomicBool::new(false));
+        app().borrow_mut().imdb.running = Some(search.clone());
+        save(ui, |entered| {
+            entered.ignore_samples = !entered.ignore_samples
+        });
+        let waits = "Rescan queued. It will start after the IMDb search and any match review.";
+        {
+            let rc = app();
+            let st = rc.borrow();
+            assert!(st.scan.active.is_none());
+            assert!(st.scan.again);
+            assert!(st.imdb.running.is_some());
+            assert_eq!(st.notices, [waits]);
+        }
+        assert!(!search.load(Ordering::Relaxed));
+        // The save's own message says what happens next.
+        saved(ui);
+        assert_eq!(ui.get_status_text(), format!("Settings saved. {waits}"));
+        assert!(app().borrow().notices.is_empty());
+
+        // The same change made in the file by someone else.
+        let mut theirs = app().borrow().config.clone();
+        theirs.ignore_samples_and_trailers = !theirs.ignore_samples_and_trailers;
+        use_settings(ui, theirs, None, false);
+        assert_eq!(
+            ui.get_status_text(),
+            "The settings file was changed: KinoChest now uses the settings in it. A rescan is \
+             already queued for this library."
+        );
+        assert!(app().borrow().scan.active.is_none());
+
+        // With no search in the way, the scan starts at once.
+        app().borrow_mut().imdb.running = None;
+        save(ui, |entered| {
+            entered.ignore_samples = !entered.ignore_samples
+        });
+        assert!(app().borrow().scan.active.is_some());
+        assert!(!app().borrow().scan.again);
+    }
+
+    #[test]
+    fn a_changed_key_stops_only_the_search_that_uses_it() {
+        let session = Session::start("key-search");
+        let ui = &session.ui;
+        type Change = fn(&mut EnteredSettings);
+        let omdb: Change = |entered| entered.omdb_api_key.push('1');
+        let tmdb: Change = |entered| entered.tmdb_token.push_str("eyJ.eyJ.x");
+        let tvdb: Change = |entered| entered.tvdb_pin.push('1');
+        // Which services the search asks, the key that changes, and whether the search stops.
+        for (asks_omdb, asks_tmdb, change, stops) in [
+            (false, false, omdb, false),
+            (false, false, tmdb, false),
+            (true, false, omdb, true),
+            (true, false, tmdb, false),
+            (true, true, tmdb, true),
+            (true, true, tvdb, false),
+        ] {
+            let search = Arc::new(AtomicBool::new(false));
+            {
+                let rc = app();
+                let mut st = rc.borrow_mut();
+                st.scan.active = None;
+                st.scan.again = false;
+                st.imdb.start_as_if(search.clone(), asks_omdb, asks_tmdb);
+            }
+            set_status(ui, "");
+            save(ui, change);
+            let rc = app();
+            let mut st = rc.borrow_mut();
+            assert_eq!(search.load(Ordering::Relaxed), stops);
+            assert_eq!(st.imdb.running.is_none(), stops);
+            assert_eq!(st.scan.active.is_some(), stops);
+            assert_eq!(st.scan.again, !stops);
+            assert_eq!(st.notices.len(), usize::from(!stops));
+            st.notices.clear();
+            let said = ui.get_status_text();
+            assert_eq!(said == imdb_search::KEY_CHANGED, stops, "{said}");
+        }
+    }
 
     #[test]
     fn tvdb_key_and_pin_stay_together_during_a_concurrent_save() {

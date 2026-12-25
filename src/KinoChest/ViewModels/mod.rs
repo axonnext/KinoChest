@@ -78,6 +78,8 @@ mod watched;
 mod agreement;
 #[cfg(test)]
 mod interaction;
+#[cfg(test)]
+mod session;
 
 /// What the view models share: the settings in use, the open library and the disk worker. Each
 /// screen keeps the rest of what it needs in a state of its own.
@@ -113,6 +115,8 @@ struct AppState {
     pending_plays: PendingPlays,
     /// A native file or folder picker is open. Reads continue after it closes.
     dialog_open: bool,
+    /// A question that waits for that window to close (see [`end_dialog`]).
+    after_dialog: Option<Box<dyn FnOnce()>>,
     /// Messages (unreadable files) shown with the next final status line.
     notices: Vec<String>,
     loading: LoadingState,
@@ -158,6 +162,7 @@ impl AppState {
             catalogue_task: None,
             pending_plays: PendingPlays::default(),
             dialog_open: false,
+            after_dialog: None,
             notices: loaded.notice.into_iter().chain(region_notice).collect(),
             loading: LoadingState::default(),
             adding: AddingState::default(),
@@ -235,8 +240,8 @@ fn with_notices(base: String, notices: Vec<String>) -> String {
 }
 
 /// Runs `work` on a helper thread, then the closure it returns on the UI thread. For anything
-/// that can block: launching another program (the `open` crate waits up to 250 ms per launcher
-/// to catch a failure) or touching a file that may be on a sleeping network drive.
+/// that can block: launching another program (Windows answers once it has found and started it)
+/// or touching a file that may be on a sleeping network drive.
 /// Queue or worker creation failure returns false so callers release pending state.
 fn in_background<W, F>(ui: &MainWindow, kind: background::Kind, work: W) -> bool
 where
@@ -292,7 +297,16 @@ fn begin_dialog(ui: &MainWindow) -> bool {
 }
 
 fn end_dialog() {
-    app().borrow_mut().dialog_open = false;
+    let waiting = {
+        let rc = app();
+        let mut st = rc.borrow_mut();
+        st.dialog_open = false;
+        st.after_dialog.take()
+    };
+    if let Some(waiting) = waiting {
+        // The caller has just been given an answer, and puts it to use first.
+        slint::Timer::single_shot(Duration::ZERO, waiting);
+    }
 }
 
 /// After the catalog changed, or another library opened: the view, the sidebar's figures, the

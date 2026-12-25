@@ -7,8 +7,13 @@
 //! to OMDb alone. A service that refuses its key, or fails three times in a row, is not asked
 //! again for the rest of the scan; files it was needed for are tried again on a later scan,
 //! including those OMDb alone could not identify while TVDb or TMDB could not be asked.
+//!
+//! A service that answers, but contradicts itself about a title, has not failed. That title
+//! counts as not found, its other files do not ask again in the same scan, and the asking goes
+//! on with the next title.
 
 use crate::Core::{
+    air_date::AirDate,
     imdb_data,
     models::{self, AxonCatalogRecord, ExtendedDetails},
     omdb::{
@@ -16,17 +21,17 @@ use crate::Core::{
         comparable_title, imdb_title_url, unmatched_record,
     },
     parser::{self, ParsedMediaFilename},
+    replies::Failures,
     scores,
     tmdb::{
         TmdbClient, TmdbEpisode, TmdbError, TmdbFound, TmdbMovie, TmdbRef, TmdbShow, TmdbToken,
     },
     tvdb::{TvdbClient, TvdbCredentials, TvdbEpisode, TvdbError, TvdbSeries, TvdbShowRef},
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// A service is given up for the rest of a scan after this many transient failures in a row.
-const MAX_CONSECUTIVE_TRANSIENT: usize = 3;
 /// Maximum cached episodes per scan for which to look up a missing native cross-reference.
 pub const NATIVE_BACKFILL_LIMIT: usize = 32;
 
@@ -155,7 +160,9 @@ pub enum Looked {
 struct Service {
     configured: bool,
     given_up: bool,
-    transient_in_a_row: usize,
+    failures: Failures,
+    /// Titles that it contradicts itself about, and how.
+    contradictory: HashMap<String, String>,
     /// The first problem met, or the one that made the scan give the service up.
     problem: Option<String>,
 }
@@ -172,23 +179,47 @@ impl Service {
         self.configured && !self.given_up
     }
 
-    fn succeeded(&mut self) {
-        self.transient_in_a_row = 0;
+    /// Whether the service can be asked about `title`. A title that it stumbled over again and
+    /// again waits for the next scan.
+    fn can_ask(&self, title: &str) -> bool {
+        self.usable() && !self.failures.only_about(title)
     }
 
-    fn failed(&mut self, fatal: bool, message: String) {
-        if fatal {
-            self.given_up = true;
-        } else {
-            self.transient_in_a_row += 1;
-            if self.transient_in_a_row >= MAX_CONSECUTIVE_TRANSIENT {
-                self.given_up = true;
-            }
-        }
+    fn succeeded(&mut self) {
+        self.failures.clear();
+    }
+
+    /// The service could not be reached, or did not answer.
+    fn failed(&mut self, title: &str, fatal: bool, message: String) {
+        self.given_up |= self.failures.add(title) || fatal;
         if self.problem.is_none() || fatal {
             self.problem = Some(message);
         }
     }
+
+    /// The service answered, but contradicts itself about `title`. Other files of this title
+    /// would only get the same answer in this scan.
+    fn contradicted(&mut self, title: &str, message: String) {
+        self.succeeded();
+        self.contradictory.insert(title.to_owned(), message);
+    }
+
+    fn contradicts(&self, title: &str) -> bool {
+        self.contradictory.contains_key(title)
+    }
+}
+
+/// What a file asks a service about, the same for every file of that film or show. A number
+/// without a season is counted through the lists of the show's seasons, so such files are a
+/// title of their own.
+fn title_of(parsed: &ParsedMediaFilename) -> String {
+    let kind = match (parsed.episode, parsed.season) {
+        (None, _) => "film",
+        (Some(_), Some(_)) => "show by season",
+        (Some(_), None) => "show",
+    };
+    let year = parsed.year.as_deref().unwrap_or_default().trim();
+    format!("{kind}: {} ({year})", parsed.title.trim().to_lowercase())
 }
 
 /// What asking one service gave, for [`Lookup::resolve`].
@@ -324,6 +355,7 @@ impl Lookup {
             NativeEpisodeSource::Tvdb { show, id, .. } => match self.tvdb.episode_imdb_id(show, id)
             {
                 Ok(id) => id,
+                Err(TvdbError::InvalidRecord(_)) => None,
                 Err(TvdbError::Cancelled) => return Err("Cancelled".into()),
                 Err(_) => {
                     self.try_tvdb_episode_ids = false;
@@ -350,6 +382,7 @@ impl Lookup {
                 })();
                 match lookup {
                     Ok(id) => id,
+                    Err(TmdbError::InvalidRecord(_)) => None,
                     Err(TmdbError::Cancelled) => return Err("Cancelled".into()),
                     Err(_) => {
                         self.try_tmdb_episode_ids = false;
@@ -374,7 +407,12 @@ impl Lookup {
         // A pinned episode can use a different numbering system from OMDb.
         // Prefer its own verified identity to a title or position in the series.
         if let Some(id) = expected_id {
-            if !self.omdb_state.usable() {
+            let show = if series_imdb_id.is_empty() {
+                id
+            } else {
+                series_imdb_id
+            };
+            if !self.omdb_state.can_ask(show) {
                 return OwnRating::Later;
             }
             return match self.omdb.episode_rating_by_id(id, series_imdb_id) {
@@ -383,9 +421,13 @@ impl Lookup {
                     OwnRating::Found(rating)
                 }
                 Err(OmdbError::Cancelled) => OwnRating::Cancelled,
+                Err(OmdbError::InvalidRecord(_)) => {
+                    self.omdb_state.succeeded();
+                    OwnRating::Later
+                }
                 Err(err) => {
-                    self.omdb_state
-                        .failed(matches!(err, OmdbError::Fatal(_)), err.to_string());
+                    let fatal = matches!(err, OmdbError::Fatal(_));
+                    self.omdb_state.failed(show, fatal, err.to_string());
                     OwnRating::Later
                 }
             };
@@ -393,6 +435,10 @@ impl Lookup {
         if let (Some(title), Some(season)) = (expected_title, season)
             && self.omdb_state.usable()
         {
+            let list = format!("{series_imdb_id}, season {season}");
+            if self.omdb_state.contradicts(&list) || !self.omdb_state.can_ask(series_imdb_id) {
+                return OwnRating::Later;
+            }
             match self.omdb.season_match(series_imdb_id, season, title) {
                 Ok(Some((id, score))) => {
                     self.omdb_state.succeeded();
@@ -400,9 +446,14 @@ impl Lookup {
                 }
                 Ok(None) => return OwnRating::Later,
                 Err(OmdbError::Cancelled) => return OwnRating::Cancelled,
+                Err(err @ OmdbError::InvalidRecord(_)) => {
+                    self.omdb_state.contradicted(&list, err.to_string());
+                    return OwnRating::Later;
+                }
                 Err(err) => {
+                    let fatal = matches!(err, OmdbError::Fatal(_));
                     self.omdb_state
-                        .failed(matches!(err, OmdbError::Fatal(_)), err.to_string());
+                        .failed(series_imdb_id, fatal, err.to_string());
                     return OwnRating::Later;
                 }
             }
@@ -455,9 +506,9 @@ impl Lookup {
     /// Missing scores are checked after regular lookups so they can share
     /// existing replies and never consume quota ahead of new matches.
     pub(crate) fn load_score_season(&mut self, series: &str, season: u32) -> Result<(), ()> {
-        if self.omdb_state.usable() {
+        if self.omdb_state.can_ask(series) {
             let reply = self.omdb.load_score_season(series, season);
-            self.note_listing(reply)?;
+            self.note_listing(series, reply)?;
         }
         Ok(())
     }
@@ -470,23 +521,25 @@ impl Lookup {
         id: &str,
         absolute: u32,
     ) -> Result<(), ()> {
-        if self.omdb_state.usable() {
+        if self.omdb_state.can_ask(series) {
             let reply = self
                 .omdb
                 .load_numbering(series, season, number, id, absolute);
-            self.note_listing(reply)?;
+            self.note_listing(series, reply)?;
         }
         Ok(())
     }
 
-    fn note_listing(&mut self, reply: Result<bool, OmdbError>) -> Result<(), ()> {
+    fn note_listing(&mut self, series: &str, reply: Result<bool, OmdbError>) -> Result<(), ()> {
         match reply {
-            Ok(true) => self.omdb_state.succeeded(),
+            // The client itself asks for each list only once.
+            Ok(true) | Err(OmdbError::InvalidRecord(_)) => self.omdb_state.succeeded(),
             Ok(false) => {}
             Err(OmdbError::Cancelled) => return Err(()),
-            Err(err) => self
-                .omdb_state
-                .failed(matches!(err, OmdbError::Fatal(_)), err.to_string()),
+            Err(err) => {
+                let fatal = matches!(err, OmdbError::Fatal(_));
+                self.omdb_state.failed(series, fatal, err.to_string());
+            }
         }
         Ok(())
     }
@@ -552,29 +605,61 @@ impl Lookup {
 
     /// Identifies one file.
     pub fn resolve(&mut self, parsed: &ParsedMediaFilename, facts: FileFacts, now: u64) -> Looked {
+        let title = title_of(parsed);
         let mut said_no = false;
         let mut missed = false;
         if let Some(episode) = parsed.episode {
-            match self.ask_tvdb(parsed) {
-                Asked::Found(series) => {
-                    return self.episode_from_tvdb(&series, episode, parsed, facts, now);
-                }
+            // Many shows can share the name of a daily one, or of someone's own recordings.
+            // Only the day confirms the show.
+            let day = parsed.aired();
+            match self.ask_tvdb(&title, parsed) {
+                Asked::Found(series) => match on_tvdb(&series, parsed) {
+                    Some(parsed) => {
+                        let episode = parsed.episode.unwrap_or(episode);
+                        return self.episode_from_tvdb(&series, episode, &parsed, facts, now);
+                    }
+                    None => said_no = true,
+                },
                 Asked::No => said_no = true,
                 Asked::Missed => missed = true,
                 Asked::Skipped => {}
                 Asked::Cancelled => return Looked::Cancelled,
             }
-            match self.ask_tmdb(|tmdb| tmdb.find_show(&parsed.title, parsed.year.as_deref())) {
-                Asked::Found(show) => {
-                    return self.episode_from_tmdb(
+            let show = self.ask_tmdb(&title, |tmdb| {
+                tmdb.find_show(&parsed.title, parsed.year.as_deref())
+            });
+            let show = match (show, day) {
+                (Asked::Found(show), Some(day)) => match self.day_on_tmdb(&show, parsed, day) {
+                    Asked::Found((season, episode)) => {
+                        Asked::Found((show, parsed.at(season, episode)))
+                    }
+                    Asked::No => Asked::No,
+                    Asked::Missed => Asked::Missed,
+                    Asked::Skipped => Asked::Skipped,
+                    Asked::Cancelled => Asked::Cancelled,
+                },
+                (Asked::Found(show), None) => Asked::Found((show, parsed.clone())),
+                (Asked::No, _) => Asked::No,
+                (Asked::Missed, _) => Asked::Missed,
+                (Asked::Skipped, _) => Asked::Skipped,
+                (Asked::Cancelled, _) => Asked::Cancelled,
+            };
+            match show {
+                Asked::Found((show, parsed)) => {
+                    let looked = self.episode_from_tmdb(
                         &show,
                         parsed.season,
-                        episode,
+                        parsed.episode.unwrap_or(episode),
                         None,
-                        parsed,
-                        facts,
+                        &parsed,
+                        facts.clone(),
                         now,
                     );
+                    match looked {
+                        Ok(looked) => return looked,
+                        // TMDB contradicts itself about the season.
+                        Err(_) => said_no = true,
+                    }
                 }
                 Asked::No => said_no = true,
                 Asked::Missed => missed = true,
@@ -582,7 +667,10 @@ impl Lookup {
                 Asked::Cancelled => return Looked::Cancelled,
             }
         } else {
-            match self.ask_tmdb(|tmdb| tmdb.find_movie(&parsed.title, parsed.year.as_deref())) {
+            let movie = self.ask_tmdb(&title, |tmdb| {
+                tmdb.find_movie(&parsed.title, parsed.year.as_deref())
+            });
+            match movie {
                 Asked::Found(movie) => return self.movie_from_tmdb(&movie, parsed, facts, now),
                 Asked::No => said_no = true,
                 Asked::Missed => missed = true,
@@ -591,17 +679,26 @@ impl Lookup {
             }
         }
 
-        if !self.omdb_state.usable() {
-            // A definitive "no such title" stands when there is no OMDb to ask and nothing else
-            // could not be asked: the file waits for the usual retry window instead of being
-            // asked about on every scan.
-            return if said_no && !missed && !self.omdb_state.configured {
+        // A definitive "no such title" stands when nothing else could not be asked: the file
+        // waits for the usual retry window instead of being asked about on every scan.
+        let no_match = |facts| {
+            if missed {
+                Looked::Later
+            } else {
                 Looked::Found(Box::new(unmatched_record(parsed, facts, now)), None)
+            }
+        };
+        if self.omdb_state.contradicts(&title) {
+            return no_match(facts);
+        }
+        if !self.omdb_state.can_ask(&title) {
+            return if said_no && !self.omdb_state.configured {
+                no_match(facts)
             } else {
                 Looked::Later
             };
         }
-        match self.omdb.resolve_media_record(parsed, facts, now) {
+        match self.omdb.resolve_media_record(parsed, facts.clone(), now) {
             Ok((record, info)) => {
                 self.omdb_state.succeeded();
                 if missed && !record.has_match() {
@@ -614,20 +711,39 @@ impl Lookup {
                 Looked::Found(Box::new(record), info)
             }
             Err(OmdbError::Cancelled) => Looked::Cancelled,
+            Err(err @ OmdbError::InvalidRecord(_)) => {
+                // One contradictory episode says nothing about the others of its show. Which
+                // series a title is, and the lists a number without a season is counted
+                // through, are the same for all of them.
+                if parsed.episode.is_some()
+                    && parsed.season.is_some()
+                    && self
+                        .omdb
+                        .knows_series(&parsed.title, parsed.year.as_deref())
+                {
+                    self.omdb_state.succeeded();
+                } else {
+                    self.omdb_state.contradicted(&title, err.to_string());
+                }
+                no_match(facts)
+            }
             Err(err) => {
                 let fatal = matches!(err, OmdbError::Fatal(_));
-                self.omdb_state.failed(fatal, err.to_string());
+                self.omdb_state.failed(&title, fatal, err.to_string());
                 Looked::Later
             }
         }
     }
 
     /// TVDb's show for an episode.
-    fn ask_tvdb(&mut self, parsed: &ParsedMediaFilename) -> Asked<Arc<TvdbSeries>> {
+    fn ask_tvdb(&mut self, title: &str, parsed: &ParsedMediaFilename) -> Asked<Arc<TvdbSeries>> {
         if !self.tvdb_state.configured {
             return Asked::Skipped;
         }
-        if !self.tvdb_state.usable() {
+        if self.tvdb_state.contradicts(title) {
+            return Asked::No;
+        }
+        if !self.tvdb_state.can_ask(title) {
             return Asked::Missed;
         }
         match self.tvdb.find_series(&parsed.title, parsed.year.as_deref()) {
@@ -636,9 +752,13 @@ impl Lookup {
                 found.map_or(Asked::No, Asked::Found)
             }
             Err(TvdbError::Cancelled) => Asked::Cancelled,
+            Err(err @ TvdbError::InvalidRecord(_)) => {
+                self.tvdb_state.contradicted(title, err.to_string());
+                Asked::No
+            }
             Err(err) => {
                 let fatal = matches!(err, TvdbError::Fatal(_));
-                self.tvdb_state.failed(fatal, err.to_string());
+                self.tvdb_state.failed(title, fatal, err.to_string());
                 Asked::Missed
             }
         }
@@ -647,12 +767,16 @@ impl Lookup {
     /// TMDB's movie or show for a file.
     fn ask_tmdb<T>(
         &mut self,
+        title: &str,
         find: impl FnOnce(&mut TmdbClient) -> Result<Option<T>, TmdbError>,
     ) -> Asked<T> {
         if !self.tmdb_state.configured {
             return Asked::Skipped;
         }
-        if !self.tmdb_state.usable() {
+        if self.tmdb_state.contradicts(title) {
+            return Asked::No;
+        }
+        if !self.tmdb_state.can_ask(title) {
             return Asked::Missed;
         }
         let before = self.tmdb.network_requests();
@@ -664,12 +788,62 @@ impl Lookup {
                 found.map_or(Asked::No, Asked::Found)
             }
             Err(TmdbError::Cancelled) => Asked::Cancelled,
+            Err(err @ TmdbError::InvalidRecord(_)) => {
+                self.tmdb_state.contradicted(title, err.to_string());
+                Asked::No
+            }
             Err(err) => {
                 let fatal = matches!(err, TmdbError::Fatal(_));
-                self.tmdb_state.failed(fatal, err.to_string());
+                self.tmdb_state.failed(title, fatal, err.to_string());
                 Asked::Missed
             }
         }
+    }
+
+    /// Where TMDB lists a show's episode of a day, as (season, episode).
+    fn day_on_tmdb(
+        &mut self,
+        show: &TmdbShow,
+        parsed: &ParsedMediaFilename,
+        day: AirDate,
+    ) -> Asked<(u32, u32)> {
+        let title = format!("show {}", show.id);
+        let text = day.to_string();
+        for season in show.seasons_of(day, parsed.season) {
+            let list = format!("show {}, season {season}", show.id);
+            if self.tmdb_state.contradicts(&list) {
+                continue;
+            }
+            if !self.tmdb_state.can_ask(&title) {
+                return Asked::Missed;
+            }
+            let before = self.tmdb.network_requests();
+            match self.tmdb.season(show.id, season) {
+                Ok(rows) => {
+                    if self.tmdb.network_requests() != before {
+                        self.tmdb_state.succeeded();
+                    }
+                    let rows = rows.iter().flat_map(|rows| rows.iter());
+                    if let Some(found) = of_the_day(
+                        rows.filter(|row| row.aired == text),
+                        |row| (row.season, &row.name),
+                        parsed.episode_title.as_deref(),
+                    ) {
+                        return Asked::Found((season, found.number));
+                    }
+                }
+                Err(TmdbError::Cancelled) => return Asked::Cancelled,
+                Err(err @ TmdbError::InvalidRecord(_)) => {
+                    self.tmdb_state.contradicted(&list, err.to_string());
+                }
+                Err(err) => {
+                    let fatal = matches!(err, TmdbError::Fatal(_));
+                    self.tmdb_state.failed(&title, fatal, err.to_string());
+                    return Asked::Missed;
+                }
+            }
+        }
+        Asked::No
     }
 
     /// IMDb's data for an episode TVDb or TMDB identified, and
@@ -686,7 +860,11 @@ impl Lookup {
         if !self.omdb_state.configured || !can_lookup {
             return Ok((None, false));
         }
-        if !self.omdb_state.usable() {
+        let show = match episode {
+            EpisodeRef::ImdbId(id) if series_imdb_id.is_empty() => id,
+            _ => series_imdb_id,
+        };
+        if !self.omdb_state.can_ask(show) {
             return Ok((None, true));
         }
         match self.omdb.enrich_episode(series_imdb_id, episode) {
@@ -697,7 +875,7 @@ impl Lookup {
             Err(OmdbError::Cancelled) => Err(Cancelled),
             Err(err) => {
                 let fatal = matches!(err, OmdbError::Fatal(_));
-                self.omdb_state.failed(fatal, err.to_string());
+                self.omdb_state.failed(show, fatal, err.to_string());
                 Ok((None, true))
             }
         }
@@ -749,7 +927,7 @@ impl Lookup {
         if !self.omdb_state.configured || !imdb_data::valid_title_id(imdb_id) {
             return Ok((None, false));
         }
-        if !self.omdb_state.usable() {
+        if !self.omdb_state.can_ask(imdb_id) {
             return Ok((None, true));
         }
         match self.omdb.title_details(imdb_id) {
@@ -758,9 +936,14 @@ impl Lookup {
                 Ok((found, false))
             }
             Err(OmdbError::Cancelled) => Err(Cancelled),
+            // Asked and answered. The check of the critics' scores asks again after a week.
+            Err(OmdbError::InvalidRecord(_)) => {
+                self.omdb_state.succeeded();
+                Ok((None, false))
+            }
             Err(err) => {
                 let fatal = matches!(err, OmdbError::Fatal(_));
-                self.omdb_state.failed(fatal, err.to_string());
+                self.omdb_state.failed(imdb_id, fatal, err.to_string());
                 Ok((None, true))
             }
         }
@@ -805,6 +988,7 @@ impl Lookup {
                     checked_native = true;
                     direct = id.filter(|id| id != &series.imdb_id);
                 }
+                Err(TvdbError::InvalidRecord(_)) => checked_native = true,
                 Err(TvdbError::Cancelled) => return Looked::Cancelled,
                 Err(_) => self.try_tvdb_episode_ids = false,
             }
@@ -849,6 +1033,7 @@ impl Lookup {
     /// show's episode `number` of `season`, or with no season, its `number`th episode (see
     /// [`TmdbShow::nth_episode`]). The record keeps these numbers. A season TMDB could not be
     /// asked for leaves the file for a later scan rather than storing it without the episode.
+    /// `Err` says how TMDB contradicts itself about the season.
     #[allow(clippy::too_many_arguments)]
     fn episode_from_tmdb(
         &mut self,
@@ -859,7 +1044,18 @@ impl Lookup {
         parsed: &ParsedMediaFilename,
         facts: FileFacts,
         now: u64,
-    ) -> Looked {
+    ) -> Result<Looked, String> {
+        let title = format!("show {}", show.id);
+        let place = show.place(season, number).map(|(season, _)| season);
+        let list = place.map(|season| format!("show {}, season {season}", show.id));
+        if let Some(list) = &list
+            && let Some(message) = self.tmdb_state.contradictory.get(list)
+        {
+            return Err(message.clone());
+        }
+        if self.tmdb_state.failures.only_about(&title) {
+            return Ok(Looked::Later);
+        }
         let before = self.tmdb.network_requests();
         let found = match self.tmdb.episode(show, season, number) {
             Ok(found) => {
@@ -868,11 +1064,24 @@ impl Lookup {
                 }
                 found
             }
-            Err(TmdbError::Cancelled) => return Looked::Cancelled,
+            Err(TmdbError::Cancelled) => return Ok(Looked::Cancelled),
+            Err(err @ TmdbError::InvalidRecord(_)) => {
+                let message = err.to_string();
+                match list {
+                    // The whole list is of no use, not only this file's place in it.
+                    Some(list)
+                        if place.is_some_and(|season| !self.tmdb.has_season(show.id, season)) =>
+                    {
+                        self.tmdb_state.contradicted(&list, message.clone());
+                    }
+                    _ => self.tmdb_state.succeeded(),
+                }
+                return Err(message);
+            }
             Err(err) => {
                 let fatal = matches!(err, TmdbError::Fatal(_));
-                self.tmdb_state.failed(fatal, err.to_string());
-                return Looked::Later;
+                self.tmdb_state.failed(&title, fatal, err.to_string());
+                return Ok(Looked::Later);
             }
         };
         // A pasted episode ID identifies the exact title even if OMDb numbers it
@@ -885,7 +1094,7 @@ impl Lookup {
                 None => EpisodeRef::Numbered(season, number),
             };
             let Ok(reply) = self.imdb_episode_data(&show.imdb_id, request) else {
-                return Looked::Cancelled;
+                return Ok(Looked::Cancelled);
             };
             reply
         };
@@ -908,7 +1117,8 @@ impl Lookup {
                     checked_native = true;
                     direct = id.filter(|id| id != &show.imdb_id);
                 }
-                Err(TmdbError::Cancelled) => return Looked::Cancelled,
+                Err(TmdbError::InvalidRecord(_)) => checked_native = true,
+                Err(TmdbError::Cancelled) => return Ok(Looked::Cancelled),
                 Err(_) => self.try_tmdb_episode_ids = false,
             }
         }
@@ -918,7 +1128,7 @@ impl Lookup {
             confirmed_imdb_id.or(direct.as_deref()),
             evidence,
         ) else {
-            return Looked::Cancelled;
+            return Ok(Looked::Cancelled);
         };
         let mut record = tmdb_episode_record(
             show,
@@ -945,7 +1155,7 @@ impl Lookup {
                 },
             )
         });
-        Looked::Found(Box::new(record), info)
+        Ok(Looked::Found(Box::new(record), info))
     }
 
     /// A movie TMDB found, with IMDb's data from OMDb when it can be had. TMDB is asked for the
@@ -976,9 +1186,11 @@ impl Lookup {
                 }
                 Err(TmdbError::Cancelled) => return Looked::Cancelled,
                 // The movie is identified; only its director is missing.
+                Err(TmdbError::InvalidRecord(_)) => self.tmdb_state.succeeded(),
                 Err(err) => {
                     let fatal = matches!(err, TmdbError::Fatal(_));
-                    self.tmdb_state.failed(fatal, err.to_string());
+                    self.tmdb_state
+                        .failed(&title_of(parsed), fatal, err.to_string());
                 }
             }
         }
@@ -1023,6 +1235,10 @@ impl Lookup {
             }
             Err(err) => return Err(err.to_string()),
         };
+        // The chosen show stands even when TVDb does not list the file's day.
+        let listed = on_tvdb(&series, parsed);
+        let parsed = listed.as_ref().unwrap_or(parsed);
+        let episode = parsed.episode.unwrap_or(episode);
         let looked = self.episode_from_tvdb(&series, episode, parsed, facts, now);
         manual(looked, || "TVDb could not be reached.".to_string())
     }
@@ -1106,7 +1322,20 @@ impl Lookup {
                     }
                 }
                 let episode_id = episode.and(confirmed_imdb_id);
-                self.episode_from_tmdb(&show, season, number, episode_id, parsed, facts, now)
+                // The chosen show stands even when TMDB does not list the file's day.
+                let listed = match parsed.aired().filter(|_| episode.is_none()) {
+                    Some(day) => match self.day_on_tmdb(&show, parsed, day) {
+                        Asked::Found((season, number)) => Some(parsed.at(season, number)),
+                        Asked::Cancelled => return Err("Cancelled".to_string()),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let (season, number, parsed) = match &listed {
+                    Some(parsed) => (parsed.season, parsed.episode.unwrap_or(number), parsed),
+                    None => (season, number, parsed),
+                };
+                self.episode_from_tmdb(&show, season, number, episode_id, parsed, facts, now)?
             }
             TmdbRef::Either(_) => unreachable!("resolved to a movie or a show above"),
         };
@@ -1176,6 +1405,39 @@ impl Lookup {
         };
         self.apply_tmdb_with_id(&chosen, parsed, facts, now, Some(&imdb_id), episode_id)
             .map(Some)
+    }
+}
+
+/// The file as TVDb's list has it: for a file named by a day, the episode of that day. `None`
+/// when the list has none.
+fn on_tvdb(series: &TvdbSeries, parsed: &ParsedMediaFilename) -> Option<ParsedMediaFilename> {
+    let Some(day) = parsed.aired() else {
+        return Some(parsed.clone());
+    };
+    series
+        .aired_on(day, parsed.episode_title.as_deref())
+        .map(|found| parsed.at(found.season, found.number))
+}
+
+/// Of a day's episodes, the only one, or the one with the title the file gives. Specials count
+/// when nothing else aired that day. `about`: an episode's season and name.
+pub(crate) fn of_the_day<'a, T>(
+    rows: impl Iterator<Item = &'a T>,
+    about: impl for<'b> Fn(&'b T) -> (u32, &'b str),
+    title: Option<&str>,
+) -> Option<&'a T> {
+    let mut rows: Vec<&T> = rows.collect();
+    if rows.iter().any(|row| about(row).0 > 0) {
+        rows.retain(|row| about(row).0 > 0);
+    }
+    if let [only] = rows.as_slice() {
+        return Some(only);
+    }
+    let title = title?;
+    rows.retain(|row| same_season_title(title, about(row).1));
+    match rows.as_slice() {
+        [only] => Some(only),
+        _ => None,
     }
 }
 
@@ -2297,23 +2559,12 @@ mod tests {
             .replace("9.0", "5.7")
             .replace("Vince Gilligan", "Wrong director");
         let detail = OMDB_PILOT.replace(r#""Episode":"1""#, r#""Episode":"3""#);
-        for (numbered, exact, score, pending, calls) in [
-            (alternate.clone(), detail.clone(), "9.0", false, 3),
-            (
-                alternate,
-                detail.replace("tt0903747", "tt0903748"),
-                "",
-                true,
-                3,
-            ),
+        for (numbered, exact, score, calls) in [
+            (alternate.clone(), detail.clone(), "9.0", 3),
+            // The page belongs to another series: nothing is taken from it.
+            (alternate, detail.replace("tt0903747", "tt0903748"), "", 3),
             // An alternate title with the same verified ID needs no extra lookup.
-            (
-                OMDB_PILOT.replace("Pilot", "Le pilote"),
-                detail,
-                "9.0",
-                false,
-                2,
-            ),
+            (OMDB_PILOT.replace("Pilot", "Le pilote"), detail, "9.0", 2),
         ] {
             let mut routes = tvdb_routes(EPISODES);
             routes.push((
@@ -2341,10 +2592,15 @@ mod tests {
             assert_eq!(row.details().imdb_rating, score);
             assert_eq!(
                 row.details().director,
-                if pending { "" } else { "Vince Gilligan" }
+                if score.is_empty() {
+                    ""
+                } else {
+                    "Vince Gilligan"
+                }
             );
             assert_eq!(row.series_imdb_rating(), "9.5");
-            assert_eq!(row.is_omdb_pending(), pending);
+            assert!(!row.is_omdb_pending(), "OMDb has answered");
+            assert!(client.omdb_problem().is_none());
             assert_eq!(log.lock().unwrap().len(), calls);
         }
     }
@@ -2667,7 +2923,7 @@ mod tests {
     }
 
     #[test]
-    fn a_movie_search_hit_without_details_waits_instead_of_stamping_a_miss() {
+    fn a_movie_search_hit_without_details_is_a_miss_that_is_asked_about_once() {
         let mut routes = vec![
             (
                 "GET",
@@ -2679,12 +2935,306 @@ mod tests {
         ];
         routes.extend(tmdb_movie_routes(true));
         let (base, seen) = serve(routes);
-        let mut lookup = lookup_with_tmdb("", &base, "", &base, "token", &base);
         let file = parsed("The Matrix", None, None);
-        assert_eq!(lookup.resolve(&file, facts("a.mkv"), 5), Looked::Later);
-        let (record, _) = found(lookup.resolve(&file, facts("b.mkv"), 6));
+        let mut scan = lookup_with_tmdb("", &base, "", &base, "token", &base);
+        for (name, asked) in [("a.mkv", 2), ("b.mkv", 2)] {
+            let (record, _) = found(scan.resolve(&file, facts(name), 5));
+            assert!(!record.has_match());
+            assert_eq!(record.last_lookup_unix_secs(), 5, "asked again in a week");
+            assert_eq!(seen.lock().unwrap().len(), asked, "{name}");
+        }
+        assert!(scan.tmdb_problem().is_none());
+        let mut scan = lookup_with_tmdb("", &base, "", &base, "token", &base);
+        let (record, _) = found(scan.resolve(&file, facts("a.mkv"), 6));
         assert_eq!(record.movie_tmdb_id(), Some(603));
         assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    /// The Matrix, for the end of a scan that met something odd before.
+    fn the_matrix() -> ParsedMediaFilename {
+        ParsedMediaFilename {
+            year: Some("1999".into()),
+            ..parsed("The Matrix", None, None)
+        }
+    }
+
+    #[test]
+    fn a_show_numbered_straight_through_its_seasons_does_not_stop_the_asking() {
+        let rows = |numbers: std::ops::Range<u32>, season: u32| {
+            let rows: Vec<_> = numbers
+                .map(|n| {
+                    format!(
+                        r#"{{"id":{},"show_id":37854,"season_number":{season},"episode_number":{n},"name":"Island {n}"}}"#,
+                        9000 + n
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"show_id":37854,"season_number":{season},"episodes":[{}]}}"#,
+                rows.join(",")
+            )
+        };
+        let mut routes = vec![
+            (
+                "GET",
+                "/3/search/tv",
+                200,
+                r#"{"results":[{"id":37854,"name":"One Piece","first_air_date":"1999-10-20"}]}"#
+                    .into(),
+            ),
+            (
+                "GET",
+                "/3/tv/37854?append",
+                200,
+                r#"{"id":37854,"name":"One Piece","first_air_date":"1999-10-20",
+                    "number_of_seasons":2,"seasons":[{"season_number":0,"episode_count":34},
+                    {"season_number":1,"episode_count":61},{"season_number":2,"episode_count":16}],
+                    "external_ids":{"imdb_id":"tt0388629"}}"#
+                    .into(),
+            ),
+            (
+                "GET",
+                "/episode/62/external_ids",
+                200,
+                r#"{"id":9062,"imdb_id":null}"#.into(),
+            ),
+            ("GET", "/3/tv/37854/season/2", 200, rows(62..78, 2)),
+        ];
+        routes.extend(tmdb_movie_routes(true));
+        let (base, seen) = serve(routes);
+        let mut scan = lookup_with_tmdb("", NOWHERE, "", NOWHERE, "token", &base);
+        // TMDB's second season starts at 62, so a file's own S02E01 names none of its episodes.
+        for episode in 1..=3 {
+            let file = parsed("One Piece", Some(2), Some(episode));
+            let (record, _) = found(scan.resolve(&file, facts("One Piece S02.mkv"), 5));
+            assert!(record.has_match(), "the show is known");
+            assert_eq!(record.episode_numbers(), Some((Some(2), episode)));
+            assert!(matches!(
+                &record,
+                AxonCatalogRecord::TvSeriesEpisode { episode_tmdb_id, .. }
+                if episode_tmdb_id.is_empty()
+            ));
+        }
+        // A file numbered through the whole show, like the list, does.
+        let file = parsed("One Piece", None, Some(62));
+        let (record, _) = found(scan.resolve(&file, facts("One Piece - 62.mkv"), 5));
+        assert!(matches!(
+            &record,
+            AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } if episode_name == "Island 62"
+        ));
+        let (film, _) = found(scan.resolve(&the_matrix(), facts("The Matrix (1999).mkv"), 5));
+        assert_eq!(film.movie_tmdb_id(), Some(603));
+        assert!(scan.tmdb_problem().is_none());
+        let lists = seen.lock().unwrap();
+        let lists = lists.iter().filter(|r| r.target.ends_with("/season/2"));
+        assert_eq!(lists.count(), 1);
+    }
+
+    #[test]
+    fn a_season_that_contradicts_itself_is_asked_about_once_and_does_not_stop_the_asking() {
+        let doubled = r#"{"episodes":[{"id":7,"episode_number":1},{"id":8,"episode_number":1}]}"#;
+        let gap = r#"{"episodes":[{"id":7,"episode_number":1},{"id":9,"episode_number":3}]}"#;
+        for (list, known) in [(doubled, false), (gap, true)] {
+            let mut routes = tmdb_show_routes(false, ("/3/tv/1396/season/1", list));
+            routes.push((
+                "GET",
+                "/episode/3/external_ids",
+                200,
+                r#"{"id":9,"imdb_id":null}"#.into(),
+            ));
+            routes.extend(tmdb_movie_routes(true));
+            let (base, seen) = serve(routes);
+            let mut scan = lookup_with_tmdb("", NOWHERE, "", NOWHERE, "token", &base);
+            for (episode, known) in [(2, false), (3, known), (2, false), (4, false)] {
+                let file = parsed("Breaking Bad", Some(1), Some(episode));
+                let (record, _) = found(scan.resolve(&file, facts("BB.mkv"), 5));
+                assert_eq!(record.has_match(), known, "{list}, episode {episode}");
+                assert_eq!(record.last_lookup_unix_secs(), 5);
+            }
+            let (film, _) = found(scan.resolve(&the_matrix(), facts("M.mkv"), 5));
+            assert_eq!(film.movie_tmdb_id(), Some(603));
+            assert!(scan.tmdb_problem().is_none());
+            let requests = seen.lock().unwrap();
+            let lists = requests.iter().filter(|r| r.target.ends_with("/season/1"));
+            assert_eq!(lists.count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_show_tvdb_contradicts_itself_about_is_asked_about_once_and_left_to_tmdb() {
+        let doubled = format!(
+            "{EPISODES},{}",
+            r#"{"id":349299,"seasonNumber":1,"number":2,"name":"Another second episode"}"#
+        );
+        let mut routes = tvdb_routes(&doubled);
+        routes.extend(tmdb_show_routes(
+            true,
+            ("/3/tv/1396/season/1", TMDB_SEASON_ONE),
+        ));
+        let (base, seen) = serve(routes);
+        let mut scan = lookup_with_tmdb("", NOWHERE, "tvdb-key", &base, "token", &base);
+        for _ in 0..4 {
+            let file = parsed("Breaking Bad", Some(1), Some(9));
+            let (record, _) = found(scan.resolve(&file, facts("BB.S01E09.mkv"), 5));
+            assert_eq!(record.series_group_key().as_deref(), Some("id:tt0903747"));
+        }
+        assert!(scan.tvdb_state.usable() && scan.tvdb_problem().is_none());
+        let requests = seen.lock().unwrap();
+        let searches = requests
+            .iter()
+            .filter(|r| r.target.starts_with("/v4/search"));
+        assert_eq!(searches.count(), 1);
+    }
+
+    #[test]
+    fn films_that_imdb_lists_as_episodes_get_their_ratings_and_do_not_stop_the_asking() {
+        // TMDB lists these as films, IMDb (and so OMDb) as episodes of a series.
+        let films = [
+            ("379170", "The Abominable Bride", "tt3845232"),
+            ("374430", "White Christmas", "tt3973198"),
+            ("313106", "The Day of the Doctor", "tt2779318"),
+        ];
+        let part = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        let mut tmdb = Vec::new();
+        let mut omdb = Vec::new();
+        for (id, title, imdb) in films {
+            tmdb.push((
+                "GET",
+                part(format!("/3/movie/{id}/credits")),
+                200,
+                format!(r#"{{"id":{id},"crew":[]}}"#),
+            ));
+            tmdb.push((
+                "GET",
+                "/3/search/movie",
+                200,
+                format!(r#"{{"results":[{{"id":{id},"title":"{title}"}}]}}"#),
+            ));
+            tmdb.push((
+                "GET",
+                part(format!("/3/movie/{id}")),
+                200,
+                format!(r#"{{"id":{id},"title":"{title}","imdb_id":"{imdb}"}}"#),
+            ));
+            omdb.push((
+                "GET",
+                part(format!("i={imdb}")),
+                200,
+                format!(
+                    r#"{{"Title":"{title}","imdbID":"{imdb}","Type":"episode","imdbRating":"8.1","Response":"True"}}"#
+                ),
+            ));
+        }
+        tmdb.extend(tmdb_movie_routes(false));
+        omdb.push(("GET", "i=tt0133093", 200, OMDB_MATRIX.to_string()));
+        let (tmdb, _tmdb) = serve(tmdb);
+        let (omdb, _omdb) = serve(omdb);
+        let mut scan = lookup_with_tmdb("key", &omdb, "", NOWHERE, "token", &tmdb);
+        for (_, title, _) in films {
+            let file = parsed(title, None, None);
+            let (record, _) = found(scan.resolve(&file, facts("a.mkv"), 5));
+            assert_eq!(record.details().imdb_rating, "8.1", "{title}");
+            assert!(!record.is_omdb_pending());
+        }
+        let (film, _) = found(scan.resolve(&the_matrix(), facts("m.mkv"), 5));
+        assert_eq!(film.details().imdb_rating, "8.7");
+        assert!(scan.omdb_problem().is_none());
+    }
+
+    #[test]
+    fn titles_omdb_contradicts_itself_about_do_not_stop_the_asking() {
+        // The three pages belong to other titles than the ones asked for.
+        let odd = r#"{"Title":"Another","imdbID":"tt9999999","Type":"series","Response":"True"}"#;
+        let (base, seen) = serve(vec![
+            ("GET", "t=First", 200, odd.replace("tt9999999", "bad")),
+            ("GET", "t=Second", 200, odd.replace("tt9999999", "bad")),
+            ("GET", "t=Third", 200, odd.replace("tt9999999", "bad")),
+            ("GET", "t=The+Matrix", 200, OMDB_MATRIX.into()),
+        ]);
+        let mut scan = lookup("key", &base, "", NOWHERE);
+        for title in ["First", "Second", "Third"] {
+            for episode in 1..=3 {
+                let file = parsed(title, Some(1), Some(episode));
+                let (record, _) = found(scan.resolve(&file, facts("x.mkv"), 5));
+                assert!(!record.has_match());
+                assert_eq!(record.last_lookup_unix_secs(), 5);
+            }
+        }
+        let (film, _) = found(scan.resolve(&the_matrix(), facts("m.mkv"), 5));
+        assert_eq!(film.details().imdb_rating, "8.7");
+        assert!(scan.omdb_problem().is_none());
+        assert_eq!(seen.lock().unwrap().len(), 4, "one request for each title");
+    }
+
+    #[test]
+    fn a_title_that_keeps_failing_waits_while_the_others_are_asked_about() {
+        // TMDB fails each time it is asked about this one show.
+        let mut routes = vec![("GET", "/3/search/tv", 500, "{}".into()); 9];
+        routes.extend(tmdb_movie_routes(true));
+        let (base, seen) = serve(routes);
+        let mut scan = lookup_with_tmdb("", NOWHERE, "", NOWHERE, "token", &base);
+        for episode in 1..=5 {
+            let file = parsed("Unlucky Show", Some(1), Some(episode));
+            assert_eq!(scan.resolve(&file, facts("u.mkv"), 5), Looked::Later);
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            9,
+            "three files, three tries each"
+        );
+        let (film, _) = found(scan.resolve(&the_matrix(), facts("m.mkv"), 5));
+        assert_eq!(film.movie_tmdb_id(), Some(603));
+        assert!(
+            scan.tmdb_problem()
+                .is_some_and(|text| text.contains("HTTP 500"))
+        );
+    }
+
+    #[test]
+    fn an_outage_ends_the_asking_after_three_titles() {
+        let mut scan = lookup_with_tmdb("", NOWHERE, "", NOWHERE, "token", NOWHERE);
+        for title in ["One", "Two", "Three"] {
+            assert!(scan.any_usable(), "{title}");
+            assert_eq!(
+                scan.resolve(&parsed(title, None, None), facts("x.mkv"), 5),
+                Looked::Later
+            );
+        }
+        assert!(!scan.any_usable());
+        assert!(
+            scan.tmdb_problem()
+                .is_some_and(|text| text.contains("could not connect"))
+        );
+    }
+
+    #[test]
+    fn omdb_can_leave_the_series_id_of_an_episode_open() {
+        for (parent, taken) in [
+            (r#""seriesID":"tt0903747","#, true),
+            ("", true),
+            (r#""seriesID":"N/A","#, true),
+            (r#""seriesID":"tt0903748","#, false),
+        ] {
+            let page = OMDB_PILOT.replace(r#""seriesID":"tt0903747","#, parent);
+            let (tvdb, _tvdb) = serve(tvdb_routes(EPISODES));
+            let (omdb, _omdb) = serve(vec![
+                ("GET", "Season=1&Episode=1", 200, page),
+                ("GET", "i=tt0903747", 200, OMDB_SERIES.into()),
+            ]);
+            let mut scan = lookup("key", &omdb, "tvdb-key", &tvdb);
+            let file = parsed("Breaking Bad", Some(1), Some(1));
+            let (record, _) = found(scan.resolve(&file, facts("BB.S01E01.mkv"), 7));
+            let (id, rating) = if taken {
+                ("tt0959621", "9.0")
+            } else {
+                ("", "")
+            };
+            assert_eq!(record.title_imdb_id(), id, "{parent}");
+            assert_eq!(record.details().imdb_rating, rating, "{parent}");
+            // The series page is fine either way.
+            assert_eq!(record.series_imdb_rating(), "9.5");
+            assert!(scan.omdb_problem().is_none());
+        }
     }
 
     #[test]
@@ -2875,6 +3425,305 @@ mod tests {
                 .tmdb_problem()
                 .is_some_and(|p| p.contains("refused") && !p.contains("secret-token"))
         );
+    }
+
+    /// `The.Daily.Show.2024.03.15.Guest.mkv`, as the reader of names gives it.
+    fn of_a_day(day: u32, title: Option<&str>) -> ParsedMediaFilename {
+        ParsedMediaFilename {
+            episode_title: title.map(str::to_owned),
+            ..parsed("The Daily Show", None, Some(day))
+        }
+    }
+
+    fn position(looked: Looked) -> (bool, Option<(Option<u32>, u32)>, String) {
+        let (record, _) = found(looked);
+        let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &record else {
+            panic!("expected an episode, got {record:?}");
+        };
+        (
+            record.has_match(),
+            record.episode_numbers(),
+            episode_name.clone(),
+        )
+    }
+
+    fn daily_tvdb() -> Vec<(&'static str, &'static str, u16, String)> {
+        let mut routes = tvdb_routes(
+            r#"
+            {"id":1,"seasonNumber":0,"number":7,"name":"Extended","aired":"2024-03-14"},
+            {"id":2,"seasonNumber":0,"number":8,"name":"Best of","aired":"2024-03-16"},
+            {"id":3,"seasonNumber":28,"number":90,"name":"Old","aired":"2023-12-14"},
+            {"id":4,"seasonNumber":29,"number":31,"name":"March 14, 2024","aired":"2024-03-14"},
+            {"id":5,"seasonNumber":29,"number":32,"name":"A Guest","aired":"2024-03-15","overview":"TVDb plot"},
+            {"id":6,"seasonNumber":29,"number":33,"name":"First Half","aired":"2024-03-18"},
+            {"id":7,"seasonNumber":29,"number":34,"name":"Second Half","aired":"2024-03-18"}"#,
+        );
+        for route in &mut routes {
+            route.3 = route.3.replace("Breaking Bad", "The Daily Show");
+        }
+        routes
+    }
+
+    #[test]
+    fn a_daily_shows_episode_is_found_by_the_day_it_aired() {
+        let (base, _seen) = serve(daily_tvdb());
+        let mut client = lookup("", "", "key", &base);
+        for (day, title, expected) in [
+            (20240315, None, Some((29, 32, "A Guest"))),
+            (20240315, Some("Another Name"), Some((29, 32, "A Guest"))),
+            // The episode comes before the special of that day, which counts alone.
+            (20240314, None, Some((29, 31, "March 14, 2024"))),
+            (20240316, None, Some((0, 8, "Best of"))),
+            // Of two on one day the title says which.
+            (20240318, Some("Second Half"), Some((29, 34, "Second Half"))),
+            (20240318, None, None),
+            // TVDb does not list the day: any show can have that name.
+            (20240401, None, None),
+        ] {
+            let looked = client.resolve(&of_a_day(day, title), facts("a.mkv"), 9);
+            let expected = match expected {
+                Some((season, number, name)) => {
+                    (true, Some((Some(season), number)), name.to_owned())
+                }
+                None => (
+                    false,
+                    Some((None, day)),
+                    title.unwrap_or("Episode").to_owned(),
+                ),
+            };
+            assert_eq!(position(looked), expected, "{day} {title:?}");
+        }
+        // In Fix Match the show has been chosen, and stays without the day's episode.
+        let show = TvdbShowRef::Id(81189);
+        for (day, numbers) in [(20240315, (Some(29), 32)), (20240401, (None, 20240401))] {
+            let record = client
+                .apply_tvdb_show(&show, &of_a_day(day, None), facts("a.mkv"), 9)
+                .unwrap();
+            assert!(record.is_manual_match() && record.has_match());
+            assert_eq!(record.episode_numbers(), Some(numbers));
+        }
+    }
+
+    #[test]
+    fn tmdb_is_asked_for_the_season_of_the_day() {
+        let show = |premieres: [&str; 3]| {
+            format!(
+                r#"{{"id":2224,"name":"The Daily Show","first_air_date":"1996-07-22","status":"Returning Series",
+                "seasons":[{{"season_number":0,"episode_count":1,"air_date":"1999-01-01"}},
+                {{"season_number":27,"episode_count":9,"air_date":"{}"}},
+                {{"season_number":28,"episode_count":9,"air_date":"{}"}},
+                {{"season_number":29,"episode_count":9,"air_date":"{}"}}]}}"#,
+                premieres[0], premieres[1], premieres[2]
+            )
+        };
+        let season = |number: u32, rows: &str| {
+            format!(r#"{{"season_number":{number},"episodes":[{rows}]}}"#)
+        };
+        let routes = |premieres| {
+            vec![
+                (
+                    "GET",
+                    "/3/search/tv",
+                    200,
+                    r#"{"results":[{"id":2224,"name":"The Daily Show"}]}"#.to_string(),
+                ),
+                (
+                    "GET",
+                    "/3/tv/2224?append_to_response=external_ids",
+                    200,
+                    show(premieres),
+                ),
+                (
+                    "GET",
+                    "/3/tv/2224/season/29",
+                    200,
+                    season(
+                        29,
+                        r#"{"id":32,"episode_number":32,"name":"A Guest","air_date":"2024-03-15"}"#,
+                    ),
+                ),
+                (
+                    "GET",
+                    "/3/tv/2224/season/28",
+                    200,
+                    season(
+                        28,
+                        r#"{"id":9,"episode_number":9,"name":"Late","air_date":"2024-01-05"}"#,
+                    ),
+                ),
+                (
+                    "GET",
+                    "/3/tv/2224/season/27",
+                    200,
+                    season(
+                        27,
+                        r#"{"id":1,"episode_number":1,"name":"Old","air_date":"2021-09-13"}"#,
+                    ),
+                ),
+                (
+                    "GET",
+                    "/3/tv/2224/season/0",
+                    200,
+                    season(
+                        0,
+                        r#"{"id":70,"episode_number":1,"name":"Special","air_date":"2024-03-16"}"#,
+                    ),
+                ),
+            ]
+        };
+        let dated = ["2021-09-13", "2023-01-17", "2024-02-12"];
+        for (premieres, folder, day, expected, seasons) in [
+            (dated, None, 20240315, Some((29, 32)), vec!["29"]),
+            // A season can go on after the next is said to have begun.
+            (dated, None, 20240105, Some((28, 9)), vec!["28"]),
+            (
+                ["2021-09-13", "2023-01-17", "2024-01-02"],
+                None,
+                20240105,
+                Some((28, 9)),
+                vec!["29", "28"],
+            ),
+            (dated, None, 20240316, Some((0, 1)), vec!["29", "28", "0"]),
+            // The folder can say it when TMDB dates nothing.
+            (["", "", ""], Some(29), 20240315, Some((29, 32)), vec!["29"]),
+            (["", "", ""], None, 20240315, None, vec!["0"]),
+            (dated, Some(31), 20240315, Some((29, 32)), vec!["29"]),
+        ] {
+            let (base, seen) = serve(routes(premieres));
+            let mut client = lookup_with_tmdb("", "", "", "", "token", &base);
+            let file = ParsedMediaFilename {
+                season: folder,
+                ..of_a_day(day, None)
+            };
+            let looked = position(client.resolve(&file, facts("a.mkv"), 9));
+            let numbers = expected.map_or((folder, day), |(season, n)| (Some(season), n));
+            assert_eq!(
+                (looked.0, looked.1),
+                (expected.is_some(), Some(numbers)),
+                "{folder:?} {day}"
+            );
+            let asked = || -> Vec<String> {
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|r| r.target.split_once("/season/").map(|(_, n)| n.to_owned()))
+                    .filter(|season| !season.contains("/episode/"))
+                    .collect()
+            };
+            assert_eq!(asked(), seasons, "{folder:?} {day}");
+            // Another file of the same day needs no request.
+            position(client.resolve(&file, facts("b.mkv"), 9));
+            assert_eq!(asked(), seasons, "{folder:?} {day}");
+        }
+    }
+
+    #[test]
+    fn a_day_tvdb_does_not_list_is_looked_for_on_tmdb() {
+        let (tvdb, _tvdb_seen) = serve(daily_tvdb());
+        let (tmdb, _tmdb_seen) = serve(vec![
+            ("GET", "/3/search/tv", 200, r#"{"results":[{"id":2224,"name":"The Daily Show"}]}"#.to_string()),
+            ("GET", "/3/tv/2224?append_to_response=external_ids", 200, r#"{"id":2224,"name":"The Daily Show","seasons":[
+                {"season_number":29,"episode_count":9,"air_date":"2024-02-12"}]}"#.to_string()),
+            ("GET", "/3/tv/2224/season/29", 200, r#"{"episodes":[{"id":40,"episode_number":40,"name":"April","air_date":"2024-04-01"}]}"#.to_string()),
+        ]);
+        let mut client = lookup_with_tmdb("", "", "key", &tvdb, "token", &tmdb);
+        let looked = client.resolve(&of_a_day(20240401, None), facts("a.mkv"), 9);
+        assert_eq!(
+            position(looked),
+            (true, Some((Some(29), 40)), "April".into())
+        );
+    }
+
+    #[test]
+    fn a_season_of_days_that_tmdb_contradicts_itself_about_is_read_once() {
+        let (tmdb, seen) = serve(vec![
+            (
+                "GET",
+                "/3/search/tv",
+                200,
+                r#"{"results":[{"id":2224,"name":"The Daily Show"}]}"#.to_string(),
+            ),
+            (
+                "GET",
+                "/3/tv/2224?append_to_response=external_ids",
+                200,
+                r#"{"id":2224,"name":"The Daily Show","seasons":[
+                {"season_number":29,"episode_count":9,"air_date":"2024-02-12"}]}"#
+                    .to_string(),
+            ),
+            (
+                "GET",
+                "/3/tv/2224/season/29",
+                200,
+                r#"{"episodes":[{"id":40,"episode_number":40},{"id":40,"episode_number":41}]}"#
+                    .to_string(),
+            ),
+        ]);
+        let mut client = lookup_with_tmdb("", "", "", "", "token", &tmdb);
+        for (day, file) in [(20240401, "a.mkv"), (20240402, "b.mkv")] {
+            let looked = position(client.resolve(&of_a_day(day, None), facts(file), 9));
+            assert_eq!((looked.0, looked.1), (false, Some((None, day))));
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert!(client.tmdb_problem().is_none());
+    }
+
+    #[test]
+    fn omdb_alone_finds_the_day_by_halving_the_seasons() {
+        let season = |number: u32| {
+            let year = 1995 + number;
+            format!(
+                r#"{{"Season":"{number}","seriesID":"tt0115147","totalSeasons":"29","Episodes":[
+                {{"Episode":"1","Title":"First","Released":"{year}-01-08","imdbID":"tt90{number:05}"}},
+                {{"Episode":"2","Title":"Middle","Released":"{year}-06-01","imdbID":"tt91{number:05}"}},
+                {{"Episode":"3","Title":"Last","Released":"{year}-12-14","imdbID":"tt92{number:05}"}}],"Response":"True"}}"#
+            )
+        };
+        let mut routes = vec![(
+            "GET",
+            "t=The",
+            200,
+            r#"{"Title":"The Daily Show","Year":"1996–","Type":"series","imdbID":"tt0115147",
+                "totalSeasons":"29","Response":"True"}"#
+                .to_string(),
+        )];
+        for number in 1..=29u32 {
+            let one: &'static str = format!("i=tt0115147&Season={number}&Episode=2").leak();
+            let all: &'static str = format!("i=tt0115147&Season={number}").leak();
+            routes.push(("GET", one, 200, format!(
+                r#"{{"Title":"Middle","Season":"{number}","Episode":"2","imdbID":"tt91{number:05}","seriesID":"tt0115147",
+                "imdbRating":"7.5","Type":"episode","Response":"True"}}"#
+            )));
+            routes.push(("GET", all, 200, season(number)));
+        }
+        // The server answers with the first route that fits, so the longer ones come first.
+        routes.sort_by_key(|route| std::cmp::Reverse(route.1.len()));
+        for (folder, day, expected) in [
+            (None, 20180601, Some(23)),
+            (None, 19960601, Some(1)),
+            (None, 20240601, Some(29)),
+            (Some(23), 20180601, Some(23)),
+            (Some(22), 20180601, Some(23)),
+            (Some(40), 20180601, None),
+            (None, 20180602, None),
+            (None, 20300101, None),
+        ] {
+            let (base, seen) = serve(routes.clone());
+            let mut client = lookup("key", &base, "", "");
+            let file = ParsedMediaFilename {
+                season: folder,
+                ..of_a_day(day, None)
+            };
+            let looked = position(client.resolve(&file, facts("a.mkv"), 9));
+            let numbers = expected.map_or((folder, day), |season| (Some(season), 2));
+            assert_eq!(
+                (looked.0, looked.1),
+                (expected.is_some(), Some(numbers)),
+                "{folder:?} {day}"
+            );
+            let requests = seen.lock().unwrap().len();
+            assert!(requests <= 8, "{folder:?} {day}: {requests} requests");
+        }
     }
 
     fn tmdb_show_routes(
@@ -3208,14 +4057,9 @@ mod tests {
         ] {
             let record = fix_pilot_by_imdb("key", true, reply);
             assert!(record.details().imdb_rating.is_empty());
-            assert_eq!(record.details().genre, "Drama, Crime");
-            assert!(matches!(
-                record,
-                AxonCatalogRecord::TvSeriesEpisode {
-                    omdb_pending: true,
-                    ..
-                }
-            ));
+            assert_eq!(record.details().genre, "Crime, Drama, Thriller");
+            assert_eq!(record.series_imdb_rating(), "9.5");
+            assert!(!record.is_omdb_pending(), "OMDb has answered");
         }
         let unrated = fix_pilot_by_imdb("key", true, OMDB_PILOT.replace("9.0", "N/A"));
         assert!(unrated.details().imdb_rating.is_empty());
@@ -3587,6 +4431,7 @@ mod tests {
             genres: vec![],
             overview: " ".into(),
             seasons: vec![],
+            premieres: vec![],
         };
         let second = tmdb_episode_record(
             &show,

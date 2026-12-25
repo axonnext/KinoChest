@@ -7,8 +7,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-/// Preserve personal files separately from the program and Help files.
-/// Backups include the catalogue folder and any standalone data files.
+/// What a user has in `data` besides the catalogue folder: the keys, and an export under the name
+/// KinoChest suggests. Files of the same names anywhere else are none of its business.
 const PERSONAL: [&str; 2] = [axon_store::KEYS_AXN2_FILE, "media_catalog.axn2"];
 
 pub(crate) fn update_question(target: &Path) -> String {
@@ -145,45 +145,14 @@ pub(crate) fn ensure_data(data: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn migration_plan(root: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+/// Makes the `data` folder on a first start, and refuses anything but files where the settings
+/// and the keys belong. The caller holds the application lock.
+pub fn prepare(root: &Path) -> io::Result<PathBuf> {
     let data = root.join("data");
     ensure_data(&data)?;
-    let mut moves = Vec::new();
     present(&root.join(CONFIG_AXN2_FILE), false)?;
-    for name in PERSONAL {
-        let old = root.join(name);
-        let new = data.join(name);
-        let exists = present(&new, false)?;
-        if present(&old, false)? {
-            if exists {
-                return Err(io::Error::other(format!(
-                    "There are two copies of {name}. Keep both safe and move the unwanted copy outside the KinoChest folder before restarting."
-                )));
-            }
-            moves.push((old, new));
-        }
-    }
-    Ok(moves)
-}
-
-// Hold the application lock throughout preparation.
-// Individual same-volume moves are restartable after an interrupted upgrade.
-pub fn prepare(root: &Path) -> io::Result<PathBuf> {
-    for (old, new) in migration_plan(root)? {
-        if present(&new, false)? {
-            return Err(io::Error::other(
-                "The destination changed during migration.",
-            ));
-        }
-        fs::rename(&old, &new).map_err(|e| {
-            io::Error::other(format!(
-                "Could not move {} to {}. {e}",
-                old.display(),
-                new.display()
-            ))
-        })?;
-    }
-    Ok(root.join("data"))
+    present(&data.join(axon_store::KEYS_AXN2_FILE), false)?;
+    Ok(data)
 }
 
 fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
@@ -237,7 +206,7 @@ pub(crate) fn install(source: &Path, target: &Path) -> io::Result<PathBuf> {
         .map_err(|_| io::Error::other("Close KinoChest before updating."))?;
     // Setup can have claimed the target folder while the source was being read.
     require_unmanaged_folder(target)?;
-    migration_plan(target)?;
+    prepare(target)?;
     let had_help = present(&target.join("Help"), true)?;
     let had_resources = present(&target.join("resources"), true)?;
     let program: Vec<_> = program_files().collect();
@@ -272,21 +241,15 @@ pub(crate) fn install(source: &Path, target: &Path) -> io::Result<PathBuf> {
         fs::create_dir(stage.join(dir))?;
     }
     // Finish all backups and staging before publishing any replacement.
+    let personal = PERSONAL.map(|name| format!("data/{name}"));
     for name in program
         .iter()
         .copied()
         .chain([CONFIG_AXN2_FILE])
-        .chain(PERSONAL)
+        .chain(personal.iter().map(String::as_str))
     {
-        let rel = Path::new(name);
-        if present(&target.join(rel), false)? {
-            copy_new(&target.join(rel), &backup.join(rel))?;
-        }
-        if PERSONAL.contains(&name) {
-            let rel = Path::new("data").join(name);
-            if present(&target.join(&rel), false)? {
-                copy_new(&target.join(&rel), &backup.join(rel))?;
-            }
+        if present(&target.join(name), false)? {
+            copy_new(&target.join(name), &backup.join(name))?;
         }
     }
     backup_catalogue(target, &backup)?;
@@ -493,8 +456,9 @@ mod tests {
         for (name, bytes) in help::files().chain(REFERENCE_FILES.iter().copied()) {
             fs::write(s.join(name), bytes).unwrap();
         }
-        for name in PERSONAL.into_iter().chain(["settings.axn2"]) {
-            fs::write(t.join(name), name).unwrap();
+        fs::write(t.join("settings.axn2"), "settings.axn2").unwrap();
+        for name in PERSONAL {
+            fs::write(t.join("data").join(name), name).unwrap();
         }
         (s, t)
     }
@@ -587,13 +551,13 @@ mod tests {
         prepare(&t).unwrap();
         let next = install(&s, &t).unwrap();
         for name in PERSONAL {
-            assert_eq!(fs::read_to_string(t.join("data").join(name)).unwrap(), name);
-            assert_eq!(fs::read_to_string(b.join(name)).unwrap(), name);
-            assert_eq!(
-                fs::read_to_string(next.join("data").join(name)).unwrap(),
-                name
-            );
-            assert!(!t.join(name).exists());
+            for folder in [&t, &b, &next] {
+                assert_eq!(
+                    fs::read_to_string(folder.join("data").join(name)).unwrap(),
+                    name
+                );
+                assert!(!folder.join(name).exists());
+            }
         }
         assert_eq!(
             fs::read_to_string(t.join("settings.axn2")).unwrap(),
@@ -744,16 +708,27 @@ mod tests {
     }
 
     #[test]
-    fn conflicts_stop_before_any_move() {
-        let (s, t) = pair("conflict");
-        fs::write(t.join("data/keys.axn2"), "different").unwrap();
-        assert!(install(&s, &t).is_err());
-        assert!(prepare(&t).is_err());
+    fn a_second_copy_beside_the_program_is_left_there_and_stops_nothing() {
+        let (s, t) = pair("second-copy");
+        for name in PERSONAL {
+            fs::write(t.join(name), "beside").unwrap();
+        }
+        let unchanged = || {
+            for name in PERSONAL {
+                assert_eq!(fs::read_to_string(t.join(name)).unwrap(), "beside");
+                assert_eq!(fs::read_to_string(t.join("data").join(name)).unwrap(), name);
+            }
+        };
+        assert_eq!(prepare(&t).unwrap(), t.join("data"));
+        unchanged();
+        let backup = install(&s, &t).unwrap();
+        unchanged();
+        assert!(!backup.join("media_catalog.axn2").exists());
+        // The only copy stays as well: an export goes where it was saved.
+        fs::remove_file(t.join("data/media_catalog.axn2")).unwrap();
+        prepare(&t).unwrap();
         assert!(t.join("media_catalog.axn2").exists());
-        assert_eq!(
-            fs::read_to_string(t.join("data/keys.axn2")).unwrap(),
-            "different"
-        );
+        assert!(!t.join("data/media_catalog.axn2").exists());
         fs::remove_dir_all(t.parent().unwrap()).unwrap();
     }
     #[test]
@@ -767,13 +742,11 @@ mod tests {
         fs::remove_dir_all(t.parent().unwrap()).unwrap();
     }
     #[test]
-    fn interrupted_migration_resumes() {
-        let (_, t) = pair("resume");
-        fs::rename(t.join("keys.axn2"), t.join("data/keys.axn2")).unwrap();
-        let d = prepare(&t).unwrap();
-        for name in PERSONAL {
-            assert_eq!(fs::read_to_string(d.join(name)).unwrap(), name);
-        }
+    fn the_first_start_makes_the_data_folder() {
+        let (_, t) = pair("first-start");
+        fs::remove_dir_all(t.join("data")).unwrap();
+        let data = prepare(&t).unwrap();
+        assert_eq!(fs::read_dir(data).unwrap().count(), 0);
         fs::remove_dir_all(t.parent().unwrap()).unwrap();
     }
     #[test]
@@ -800,17 +773,21 @@ mod tests {
     }
 
     #[test]
-    fn invalid_settings_path_blocks_publication_before_any_personal_files_move() {
+    fn a_folder_in_place_of_the_settings_or_keys_blocks_the_update() {
         let (s, t) = pair("settings-conflict");
-        let settings = t.join(CONFIG_AXN2_FILE);
-        fs::remove_file(&settings).unwrap();
-        fs::create_dir(&settings).unwrap();
-        fs::write(settings.join("private"), "keep").unwrap();
-        assert!(install(&s, &t).is_err());
-        assert!(prepare(&t).is_err());
-        assert_eq!(fs::read(settings.join("private")).unwrap(), b"keep");
-        assert_eq!(fs::read(t.join("kinochest.exe")).unwrap(), b"old");
-        assert!(t.join("media_catalog.axn2").exists());
+        for name in ["data/keys.axn2", CONFIG_AXN2_FILE] {
+            let path = t.join(name);
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("private"), "keep").unwrap();
+            assert!(install(&s, &t).is_err());
+            assert!(prepare(&t).is_err());
+            assert_eq!(fs::read(path.join("private")).unwrap(), b"keep");
+            assert_eq!(fs::read(t.join("kinochest.exe")).unwrap(), b"old");
+            fs::remove_dir_all(&path).unwrap();
+            fs::write(&path, name).unwrap();
+        }
+        assert!(prepare(&t).is_ok());
         fs::remove_dir_all(t.parent().unwrap()).unwrap();
     }
 }

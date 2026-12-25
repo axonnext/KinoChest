@@ -166,9 +166,7 @@ pub(crate) fn placeholder(name: &str, season: Option<u32>, number: u32) -> bool 
         || printed_position_matches(name, season, number) == Some(true)
 }
 
-// None means the title is not a numbered placeholder. A printed number
-// must agree even when the other IMDb title supplies a matching name.
-fn printed_position_matches(name: &str, season: Option<u32>, number: u32) -> Option<bool> {
+fn printed_position(name: &str) -> Option<(Option<u32>, u32)> {
     let mut words = name.split_whitespace();
     if !words.next()?.eq_ignore_ascii_case("episode") {
         return None;
@@ -179,16 +177,38 @@ fn printed_position_matches(name: &str, season: Option<u32>, number: u32) -> Opt
     }
     let position = position.strip_prefix('#').unwrap_or(position);
     if let Some((s, e)) = position.split_once('.') {
-        let printed = (plain_number(s.as_bytes())?, plain_number(e.as_bytes())?);
-        return Some((Some(printed.0), printed.1) == (season, number));
+        return Some((
+            Some(plain_number(s.as_bytes())?),
+            plain_number(e.as_bytes())?,
+        ));
     }
-    Some(plain_number(position.as_bytes())? == number)
+    Some((None, plain_number(position.as_bytes())?))
+}
+
+// A printed number must agree even when the other IMDb title supplies a matching name.
+fn printed_position_matches(name: &str, season: Option<u32>, number: u32) -> Option<bool> {
+    let (s, n) = printed_position(name)?;
+    Some(n == number && (s.is_none() || s == season))
 }
 
 pub(super) fn titles_fit_position(primary: &str, original: &str, season: u32, number: u32) -> bool {
     [primary, original]
         .into_iter()
         .all(|title| printed_position_matches(title, Some(season), number) != Some(false))
+}
+
+// Require the full IMDb placeholder, including the season, but compare its
+// numbers as numbers so that padding on either side of the dot is harmless.
+fn numbered_titles_agree(primary: &str, original: &str, season: u32, number: u32) -> bool {
+    let mut found = false;
+    for name in [primary, original] {
+        if name.starts_with("Episode #") && printed_position(name) == Some((Some(season), number)) {
+            found = true;
+        } else if !name.is_empty() && written_episode(name) != Some(number) {
+            return false;
+        }
+    }
+    found
 }
 
 /// The confirmation and the worker must agree on which files are searchable.
@@ -370,13 +390,8 @@ fn candidate(
         if prefix && listed_episode(listing, None, local).ok()?? != title_id(id) {
             return None;
         }
-        let numbered = written && number == local && {
-            let expected = format!("Episode #{season}.{number}");
-            (primary == &expected || original == &expected)
-                && [primary, original].iter().all(|name| {
-                    name.is_empty() || **name == expected || written_episode(name) == Some(number)
-                })
-        };
+        let numbered =
+            written && number == local && numbered_titles_agree(primary, original, season, number);
         if !exact && !numbered && !prefix {
             continue;
         }
@@ -1343,7 +1358,6 @@ fn supplementary_scores(
     pages: &EpisodePages,
     cancel: &AtomicBool,
 ) -> Result<HashMap<u64, String>, String> {
-    use crate::Core::omdb::OmdbError;
     let mut scores = HashMap::new();
     if missing.is_empty() || !client.has_api_key() {
         return Ok(scores);
@@ -1368,7 +1382,8 @@ fn supplementary_scores(
     // Fill the season cache first. A later season can expose a conflicting
     // episode ID and invalidate an earlier season. A quota error must stop
     // further requests without throwing away answers already downloaded.
-    let mut can_request = true;
+    // Nor may each remaining score wait for its own time-out when the connection is lost.
+    let mut asking = Asking::default();
     for &id in missing {
         if cancel.load(Ordering::Relaxed) {
             return Err("IMDb download cancelled".into());
@@ -1376,15 +1391,53 @@ fn supplementary_scores(
         if let Some(page) = page_for(id)
             && let Some((season, _)) = page.position()
         {
-            match client.load_score_season(&title_id(page.parent), season) {
-                Err(OmdbError::Fatal(_)) => {
-                    can_request = false;
-                    break;
-                }
-                Err(OmdbError::Cancelled) => return Err("IMDb download cancelled".into()),
-                _ => {}
+            let series = title_id(page.parent);
+            if asking.possible(&series) {
+                asking.season(&series, client.load_score_season(&series, season))?;
             }
         }
+    }
+    // An unnumbered IMDb page may have an OMDb detail with coordinates
+    // but no score. Check its own season even if no other file requested
+    // it. Never use the file's numbers or contradict a known IMDb field.
+    let mut detail_slots = HashMap::new();
+    for &id in missing {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("IMDb download cancelled".into());
+        }
+        let Some(page) = page_for(id).filter(|page| page.position().is_none()) else {
+            continue;
+        };
+        let series = title_id(page.parent);
+        let episode = title_id(id);
+        if !asking.possible(&series) {
+            continue;
+        }
+        let reply = client.episode_rating_by_id(&episode, &series);
+        let Some(score) = asking.answer(&series, reply)? else {
+            continue;
+        };
+        // The detail reader can also return a cached season score. Defer
+        // those until all cross-season conflicts have been checked.
+        let position = client.cached_episode_position(&series, &episode);
+        if !score.is_empty()
+            && position.is_none_or(|(s, n)| {
+                client
+                    .cached_page_score_at(&series, s, n, &episode)
+                    .is_some()
+            })
+        {
+            scores.insert(id, score);
+            continue;
+        }
+        let Some((season, number)) = position else {
+            continue;
+        };
+        if page.season.is_some_and(|s| s != season) || page.number.is_some_and(|n| n != number) {
+            continue;
+        }
+        detail_slots.insert(id, (season, number));
+        asking.season(&series, client.load_score_season(&series, season))?;
     }
     for &id in missing {
         if cancel.load(Ordering::Relaxed) {
@@ -1395,26 +1448,66 @@ fn supplementary_scores(
         };
         let series = title_id(page.parent);
         let episode = title_id(id);
-        if let Some((season, number)) = page.position()
+        if let Some((season, number)) = page.position().or_else(|| detail_slots.get(&id).copied())
             && let Some(score) =
                 client.cached_episode_score(&(series.clone(), season), number, &episode)
         {
             scores.insert(id, score.to_owned());
             continue;
         }
-        if !can_request {
+        if page.position().is_none() || !asking.possible(&series) {
             continue;
         }
-        match client.episode_rating_by_id(&episode, &series) {
-            Ok(score) if !score.is_empty() => {
-                scores.insert(id, score);
-            }
-            Err(OmdbError::Fatal(_)) => can_request = false,
-            Err(OmdbError::Cancelled) => return Err("IMDb download cancelled".into()),
-            _ => {}
+        let reply = client.episode_rating_by_id(&episode, &series);
+        if let Some(score) = asking.answer(&series, reply)?
+            && !score.is_empty()
+        {
+            scores.insert(id, score);
         }
     }
     Ok(scores)
+}
+
+/// Whether OMDb can still be asked in this search.
+#[derive(Default)]
+struct Asking {
+    ended: bool,
+    failures: crate::Core::replies::Failures,
+}
+
+impl Asking {
+    fn possible(&self, series: &str) -> bool {
+        !self.ended && !self.failures.only_about(series)
+    }
+
+    /// What OMDb answered about a series, if it did. `Err` when the search was cancelled.
+    fn answer<T>(
+        &mut self,
+        series: &str,
+        reply: Result<T, omdb::OmdbError>,
+    ) -> Result<Option<T>, String> {
+        use crate::Core::omdb::OmdbError;
+        match reply {
+            Err(OmdbError::Cancelled) => return Err("IMDb download cancelled".into()),
+            Err(OmdbError::Fatal(_)) => self.ended = true,
+            Err(OmdbError::Transient(_)) => self.ended |= self.failures.add(series),
+            Err(OmdbError::NotFound(_) | OmdbError::InvalidRecord(_)) => self.failures.clear(),
+            Ok(answer) => {
+                self.failures.clear();
+                return Ok(Some(answer));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The same for a season's list. `false` stands for one that this search has already asked
+    /// for: that is no sign that OMDb answers.
+    fn season(&mut self, series: &str, reply: Result<bool, omdb::OmdbError>) -> Result<(), String> {
+        if !matches!(reply, Ok(false)) {
+            self.answer(series, reply)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1602,6 +1695,54 @@ mod tests {
             }
         }
         assert!(!is_stored_title("The Long Night", "The Long Nights"));
+    }
+
+    #[test]
+    fn padded_positions_recover_written_titles_only_with_agreeing_evidence() {
+        let slots = [
+            (2, 7, 107, "Episode #02.07", "Episode #2.7"),
+            (2, 8, 108, "", "Episode #02.08"),
+        ];
+        for (number, word) in [(7, "Seven"), (8, "Eight")] {
+            let mut row = duplicate("4321", "");
+            if let AxonCatalogRecord::TvSeriesEpisode {
+                episode_name,
+                season_number,
+                episode_number,
+                ..
+            } = &mut row
+            {
+                *episode_name = format!("Episode {word}");
+                *season_number = Some(2);
+                *episode_number = number;
+            }
+            row.set_raw_filename(format!("Show.S02E{number:02}.Episode.{word}.mkv"));
+            assert_eq!(title_reply(&row, &slots), Some(100 + u64::from(number)));
+            let padded = format!("Episode #02.{number:02}");
+            for other in ["Episode #01.07", "Episode #02.09", "A Different Title"] {
+                assert_eq!(title_reply(&row, &[(2, number, 101, &padded, other)]), None);
+            }
+            let short = format!("Episode #{number:02}");
+            assert_eq!(title_reply(&row, &[(2, number, 101, &short, "")]), None);
+            row.set_raw_filename(format!("Show.S02E{number:02}.Episode.Five.mkv"));
+            assert_eq!(title_reply(&row, &slots), None);
+        }
+    }
+
+    #[test]
+    fn matching_alias_does_not_override_a_conflicting_printed_position() {
+        let mut row = duplicate("4321", "");
+        row.set_raw_filename("Show.S01E04.Wind.Over.Glass.mkv".into());
+        for (other, expected) in [
+            ("Episode #01.04", Some(101)),
+            ("Episode #1.5", None),
+            ("Episode #2.4", None),
+        ] {
+            assert_eq!(
+                title_reply(&row, &[(1, 4, 101, "Wind Over Glass", other)]),
+                expected
+            );
+        }
     }
 
     #[test]

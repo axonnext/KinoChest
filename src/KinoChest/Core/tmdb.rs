@@ -10,6 +10,7 @@
 //! TMDB's shorter API Key works only as a URL parameter, so it is not used.
 
 use crate::Core::{
+    air_date::AirDate,
     omdb::{
         self, comparable_title, first_year_in, format_tv_series_years, has_every_word,
         normalize_imdb_id, possessive_first_word,
@@ -48,8 +49,8 @@ const SHORT_FILM_MINUTES: u32 = 40;
 pub enum TmdbError {
     /// TMDB answered definitively that nothing matches.
     NotFound(String),
-    /// A decoded movie or IMDb lookup has inconsistent or incomplete identity
-    /// data. Leave this title unresolved without blocking unrelated titles.
+    /// TMDB answered, but what it says about this title does not fit together. That is no reason
+    /// to stop asking about other titles.
     InvalidRecord(String),
     /// The token was refused, or none is set: every further request would fail the same way.
     Fatal(String),
@@ -179,9 +180,43 @@ pub struct TmdbShow {
     pub overview: String,
     /// (season number, episodes in it), in order; season 0 holds the specials.
     pub seasons: Vec<(u32, u32)>,
+    /// (season number, the day it began), for the seasons TMDB dates.
+    pub(crate) premieres: Vec<(u32, AirDate)>,
 }
 
 impl TmdbShow {
+    /// Where the numbers in a file's name point to, as (season, episode).
+    pub(crate) fn place(&self, season: Option<u32>, number: u32) -> Option<(u32, u32)> {
+        match season {
+            Some(season) => Some((season, number)),
+            None => self.nth_episode(number),
+        }
+    }
+
+    /// The seasons an episode of a day can be in, the likeliest first: the one the file's folder
+    /// names, the last two that had begun by then, and the specials.
+    pub(crate) fn seasons_of(&self, day: AirDate, folder: Option<u32>) -> Vec<u32> {
+        let mut begun: Vec<_> = self
+            .premieres
+            .iter()
+            .filter(|(season, first)| *season > 0 && *first <= day)
+            .map(|&(season, first)| (first, season))
+            .collect();
+        begun.sort_unstable_by(|a, b| b.cmp(a));
+        let mut seasons: Vec<u32> = Vec::new();
+        for season in folder
+            .into_iter()
+            .chain(begun.iter().take(2).map(|(_, season)| *season))
+            .chain([0])
+        {
+            if !seasons.contains(&season) && self.seasons.iter().any(|(known, _)| *known == season)
+            {
+                seasons.push(season);
+            }
+        }
+        seasons
+    }
+
     /// Where the show's `number`th episode is, as (season, episode), for a file numbered without
     /// a season (`Episode 4`): its seasons counted through in order, specials aside. `None` when
     /// the show has fewer episodes.
@@ -394,7 +429,7 @@ impl SearchMode {
         let count = hits.len();
         hits.retain(usable);
         if count != hits.len() && (hits.is_empty() || matches!(self, Self::Automatic)) {
-            return Err(TmdbError::Transient("incomplete search results".into()));
+            return Err(TmdbError::InvalidRecord("incomplete search results".into()));
         }
         Ok(hits)
     }
@@ -471,6 +506,7 @@ struct CollectionRecord {
 struct SeasonSummary {
     season_number: Option<u32>,
     episode_count: Option<u32>,
+    air_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -699,6 +735,17 @@ fn show_from(record: ShowRecord) -> TmdbShow {
         .collect();
     seasons.sort_unstable();
     seasons.dedup_by_key(|(season, _)| *season);
+    let premieres = record
+        .seasons
+        .iter()
+        .flatten()
+        .filter_map(|season| {
+            Some((
+                season.season_number?,
+                AirDate::parse(season.air_date.as_deref()?)?,
+            ))
+        })
+        .collect();
     let regular = seasons.iter().filter(|(season, _)| *season > 0).count();
     TmdbShow {
         id: record.id,
@@ -717,6 +764,7 @@ fn show_from(record: ShowRecord) -> TmdbShow {
         genres: genres_from(record.genres.as_ref()),
         overview: clean(record.overview.as_deref()),
         seasons,
+        premieres,
     }
 }
 
@@ -726,12 +774,12 @@ fn episodes_from(
     season: u32,
 ) -> Result<Vec<TmdbEpisode>, TmdbError> {
     if record.show_id.is_some_and(|id| id != show) {
-        return Err(TmdbError::Transient(
+        return Err(TmdbError::InvalidRecord(
             "season response belongs to a different show".into(),
         ));
     }
     if record.season_number.is_some_and(|n| n != season) {
-        return Err(TmdbError::Transient(
+        return Err(TmdbError::InvalidRecord(
             "season response has an unexpected number".into(),
         ));
     }
@@ -762,7 +810,7 @@ fn episodes_from(
         |row| {
             let Some(row) = row.filter(|row| ids.insert(row.id) && numbers.insert(row.number))
             else {
-                return Err(TmdbError::Transient(
+                return Err(TmdbError::InvalidRecord(
                     "inconsistent episode identity in the season".into(),
                 ));
             };
@@ -772,6 +820,17 @@ fn episodes_from(
     )?;
     crate::Core::parallel::sort_by(&mut episodes, |a, b| a.number.cmp(&b.number));
     Ok(episodes)
+}
+
+/// Whether a complete season counts on from the one before it: the episodes of a long-running
+/// show can be numbered straight through its seasons (One Piece's second starts at 62).
+fn counts_on(rows: &[TmdbEpisode], advertised: u32) -> bool {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return false;
+    };
+    first.number > 1
+        && rows.len() >= advertised as usize
+        && (last.number - first.number) as usize + 1 == rows.len()
 }
 
 /// Whether `name` is the title wanted (already comparable; see [`comparable_title`]).
@@ -1169,7 +1228,7 @@ impl TmdbClient {
             if let Some(movie) = &found {
                 self.movies.remove(&movie.id);
             }
-            return Err(TmdbError::Transient(
+            return Err(TmdbError::InvalidRecord(
                 "conflicting movie release years".into(),
             ));
         }
@@ -1254,7 +1313,7 @@ impl TmdbClient {
     fn searched_movie(&mut self, id: u64) -> Result<Arc<TmdbMovie>, TmdbError> {
         self.movie(id)?.ok_or_else(|| {
             self.movies.remove(&id);
-            TmdbError::Transient("movie search result is missing its details".into())
+            TmdbError::InvalidRecord("movie search result is missing its details".into())
         })
     }
 
@@ -1292,7 +1351,7 @@ impl TmdbClient {
         }
         let found = match self.get::<Credits>(&format!("/movie/{id}/credits"), &[]) {
             Ok(credits) if credits.id.is_some_and(|movie| movie != id) => {
-                return Err(TmdbError::Transient(
+                return Err(TmdbError::InvalidRecord(
                     "credits belong to a different movie".into(),
                 ));
             }
@@ -1361,7 +1420,7 @@ impl TmdbClient {
         let found = match best_show(&hits, &wanted, wanted_year) {
             Some(id) => Some(self.show(id)?.ok_or_else(|| {
                 self.shows.remove(&id);
-                TmdbError::Transient("show search result is missing its details".into())
+                TmdbError::InvalidRecord("show search result is missing its details".into())
             })?),
             None => None,
         };
@@ -1383,7 +1442,7 @@ impl TmdbClient {
                     .and_then(|ids| ids.id)
                     .is_some_and(|show| show != id)
                 {
-                    return Err(TmdbError::Transient(
+                    return Err(TmdbError::InvalidRecord(
                         "external IDs belong to a different show".into(),
                     ));
                 }
@@ -1391,10 +1450,12 @@ impl TmdbClient {
                 let mut seen = HashSet::new();
                 for summary in record.seasons.iter().flatten() {
                     let Some(number) = summary.season_number else {
-                        return Err(TmdbError::Transient("missing season number".into()));
+                        return Err(TmdbError::InvalidRecord("missing season number".into()));
                     };
                     if !seen.insert(number) || (number > 0 && summary.episode_count.is_none()) {
-                        return Err(TmdbError::Transient("inconsistent season summary".into()));
+                        return Err(TmdbError::InvalidRecord(
+                            "inconsistent season summary".into(),
+                        ));
                     }
                 }
                 seen.remove(&0);
@@ -1402,18 +1463,18 @@ impl TmdbClient {
                     .number_of_seasons
                     .is_some_and(|count| count as usize != seen.len())
                 {
-                    return Err(TmdbError::Transient("incomplete season list".into()));
+                    return Err(TmdbError::InvalidRecord("incomplete season list".into()));
                 }
                 let show = show_from(record);
                 if show.name.is_empty() {
-                    return Err(TmdbError::Transient(
+                    return Err(TmdbError::InvalidRecord(
                         "show response is missing its title".into(),
                     ));
                 }
                 Some(Arc::new(show))
             }
             Ok(_) => {
-                return Err(TmdbError::Transient(
+                return Err(TmdbError::InvalidRecord(
                     "show response has an unexpected ID".into(),
                 ));
             }
@@ -1452,34 +1513,43 @@ impl TmdbClient {
         season: Option<u32>,
         number: u32,
     ) -> Result<Option<TmdbEpisode>, TmdbError> {
-        let (season, number) = match season {
-            Some(season) => (season, number),
-            None => match show.nth_episode(number) {
-                Some(found) => found,
-                None => return Ok(None),
-            },
+        let overall = season.is_none().then_some(number);
+        let Some((season, number)) = show.place(season, number) else {
+            return Ok(None);
         };
         let episodes = self.season(show.id, season)?;
-        let found = episodes.as_ref().and_then(|rows| {
+        let rows = episodes.as_ref().map_or(&[][..], |rows| rows.as_slice());
+        let listed = |number: u32| {
             rows.binary_search_by_key(&number, |e| e.number)
                 .ok()
-                .map(|index| &rows[index])
-        });
+                .map(|index| rows[index].clone())
+        };
+        if let Some(found) = listed(number) {
+            return Ok(Some(found));
+        }
+        let advertised = show
+            .seasons
+            .iter()
+            .find(|(n, _)| *n == season)
+            .map_or(0, |&(_, count)| count);
+        if number == 0 || number > advertised {
+            return Ok(None);
+        }
+        // Only a file numbered through the whole show like the list itself names one of its
+        // episodes for certain.
+        if counts_on(rows, advertised) {
+            return Ok(overall.and_then(listed));
+        }
         // The row count can look complete even with a gap, for example
         // episodes 1 and 3 where the show advertised episodes 1 and 2.
-        if found.is_none()
-            && number > 0
-            && show
-                .seasons
-                .iter()
-                .any(|&(n, count)| n == season && number <= count)
-        {
-            self.seasons.remove(&(show.id, season));
-            return Err(TmdbError::Transient(
-                "season is missing an advertised episode".into(),
-            ));
-        }
-        Ok(found.cloned())
+        Err(TmdbError::InvalidRecord(
+            "season is missing an advertised episode".into(),
+        ))
+    }
+
+    /// Whether this client has read a season's list and could use it.
+    pub(crate) fn has_season(&self, show: u64, season: u32) -> bool {
+        self.seasons.contains_key(&(show, season))
     }
 
     /// External IMDb ID for the episode in TMDB's own season order.
@@ -1502,12 +1572,12 @@ impl TmdbClient {
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| {
                     omdb::provider_imdb_id(value).ok_or_else(|| {
-                        TmdbError::Transient("invalid episode IMDb cross-reference".into())
+                        TmdbError::InvalidRecord("invalid episode IMDb cross-reference".into())
                     })
                 })
                 .transpose()?,
             Ok(_) => {
-                return Err(TmdbError::Transient(
+                return Err(TmdbError::InvalidRecord(
                     "external IDs belong to a different or unspecified episode".into(),
                 ));
             }
@@ -1956,7 +2026,7 @@ mod tests {
                 assert_eq!(result.unwrap().unwrap().id, 1);
                 assert_eq!(seen.lock().unwrap().len(), 3);
             } else {
-                assert!(matches!(result, Err(TmdbError::Transient(_))));
+                assert!(matches!(result, Err(TmdbError::InvalidRecord(_))));
                 assert_eq!(seen.lock().unwrap().len(), 2);
             }
         }
@@ -2224,6 +2294,7 @@ mod tests {
             genres: Vec::new(),
             overview: String::new(),
             seasons: vec![(0, 9), (1, 7), (2, 13)],
+            premieres: Vec::new(),
         };
         assert_eq!(show.nth_episode(1), Some((1, 1)));
         assert_eq!(show.nth_episode(7), Some((1, 7)));
@@ -2472,7 +2543,7 @@ mod tests {
         let mut client = client(&base);
         assert!(matches!(
             client.find_show("Breaking Bad", None),
-            Err(TmdbError::Transient(_))
+            Err(TmdbError::InvalidRecord(_))
         ));
         assert_eq!(
             client.find_show("Breaking Bad", None).unwrap().unwrap().id,
@@ -2536,7 +2607,7 @@ mod tests {
             }
             assert!(matches!(
                 episodes_from(bad, 41, 1),
-                Err(TmdbError::Transient(_))
+                Err(TmdbError::InvalidRecord(_))
             ));
         }
     }
@@ -2556,14 +2627,61 @@ mod tests {
                 r#"{"episodes":[{"id":7,"episode_number":1},{"id":8,"episode_number":2}]}"#,
             ),
         ]);
-        let mut client = client(&base);
+        let mut scan = client(&base);
         assert!(matches!(
-            client.episode(&show, None, 2),
-            Err(TmdbError::Transient(_))
+            scan.episode(&show, None, 2),
+            Err(TmdbError::InvalidRecord(_))
         ));
-        assert_eq!(client.episode(&show, Some(1), 2).unwrap().unwrap().id, 8);
-        assert!(client.episode(&show, Some(1), 3).unwrap().is_none());
+        // The list stands for the rest of this scan, for the episodes it does have.
+        assert_eq!(scan.episode(&show, Some(1), 3).unwrap().unwrap().id, 9);
+        assert!(matches!(
+            scan.episode(&show, Some(1), 2),
+            Err(TmdbError::InvalidRecord(_))
+        ));
+        assert!(scan.has_season(41, 1));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let mut next = client(&base);
+        assert_eq!(next.episode(&show, Some(1), 2).unwrap().unwrap().id, 8);
+        assert!(next.episode(&show, Some(1), 3).unwrap().is_none());
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_season_that_counts_on_from_the_one_before_is_complete() {
+        let show = show_record(
+            r#"{"id":41,"name":"Test","seasons":[{"season_number":1,"episode_count":61},
+                {"season_number":2,"episode_count":3}]}"#,
+        );
+        let row = |n: u32| TmdbEpisode {
+            id: u64::from(n),
+            season: 2,
+            number: n,
+            name: format!("Episode {n}"),
+            overview: String::new(),
+            aired: String::new(),
+            runtime_minutes: None,
+            directors: Vec::new(),
+        };
+        for (numbers, complete) in [
+            (vec![62, 63, 64], true),
+            (vec![62, 63, 64, 65], true),
+            (vec![62, 63], false),
+            (vec![62, 64, 65], false),
+            (vec![], false),
+        ] {
+            let mut client = client("http://127.0.0.1:1");
+            let rows: Vec<_> = numbers.iter().map(|&n| row(n)).collect();
+            client.seasons.insert((41, 2), Some(Arc::new(rows)));
+            let by_season = client.episode(&show, Some(2), 1);
+            let through_the_show = client.episode(&show, None, 62);
+            if complete {
+                assert_eq!(by_season.unwrap(), None, "{numbers:?}");
+                assert_eq!(through_the_show.unwrap().unwrap().id, 62, "{numbers:?}");
+            } else {
+                assert!(matches!(by_season, Err(TmdbError::InvalidRecord(_))));
+                assert!(matches!(through_the_show, Err(TmdbError::InvalidRecord(_))));
+            }
+        }
     }
 
     #[test]
@@ -2579,7 +2697,10 @@ mod tests {
             ),
         ]);
         let mut client = client(&base);
-        assert!(matches!(client.season(41, 1), Err(TmdbError::Transient(_))));
+        assert!(matches!(
+            client.season(41, 1),
+            Err(TmdbError::InvalidRecord(_))
+        ));
         assert_eq!(client.season(41, 1).unwrap().unwrap()[0].id, 8);
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -2725,15 +2846,15 @@ mod tests {
         assert_eq!(series.iter().map(|s| s.id).collect::<Vec<_>>(), [12, 15]);
         assert!(matches!(
             client.find_movie("Matrix", None),
-            Err(TmdbError::Transient(_))
+            Err(TmdbError::InvalidRecord(_))
         ));
         assert!(matches!(
             client.find_show("Show", None),
-            Err(TmdbError::Transient(_))
+            Err(TmdbError::InvalidRecord(_))
         ));
         assert!(matches!(
             client.search_movie_candidates("Zero", None),
-            Err(TmdbError::Transient(_))
+            Err(TmdbError::InvalidRecord(_))
         ));
         assert!(
             client
@@ -2756,7 +2877,7 @@ mod tests {
         let mut client = client(&base);
         assert!(matches!(
             client.find_movie("The Matrix", Some("1999")),
-            Err(TmdbError::Transient(_))
+            Err(TmdbError::InvalidRecord(_))
         ));
         let found = client
             .find_movie("The Matrix", Some("1999"))

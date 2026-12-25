@@ -31,12 +31,7 @@ fn a_placeholder_movie_title_uses_the_filename_across_views_and_prompts() {
         assert_eq!(list.rows[1].title, label);
         let info = build_details_state(&lib, key, false, None).unwrap();
         assert_eq!(info.headline, label);
-        assert_eq!(
-            crate::Core::deletion::plan(&lib, key, "Recycle Bin")
-                .unwrap()
-                .title,
-            label
-        );
+        assert_eq!(crate::Core::deletion::plan(&lib, key).unwrap().title, label);
         assert_eq!(build_shelf_view(&lib, "N/A", &scope, by_title).shown, 0);
     }
     let mut missing = named_movie("N/A", "2022", "Drama", "8.1");

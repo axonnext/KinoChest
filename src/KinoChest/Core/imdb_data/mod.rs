@@ -2083,6 +2083,82 @@ mod tests {
     }
 
     #[test]
+    fn an_unnumbered_episode_uses_its_own_verified_detail_to_find_the_season_score() {
+        let fixture = SearchFixture::new();
+        let detail = r#"{"Response":"True","Type":"episode","Title":"The Other Side",
+            "Season":"2","Episode":"8","seriesID":"tt10946316",
+            "imdbID":"tt37991305","imdbRating":"N/A"}"#;
+        for (position, response, season, calls, expected) in [
+            ("\\N\t\\N", detail.into(), SEASON_REPLY.into(), 2, "8.2"),
+            ("2\t\\N", detail.into(), SEASON_REPLY.into(), 2, "8.2"),
+            ("\\N\t8", detail.into(), SEASON_REPLY.into(), 2, "8.2"),
+            ("1\t\\N", detail.into(), SEASON_REPLY.into(), 1, ""),
+            ("\\N\t7", detail.into(), SEASON_REPLY.into(), 1, ""),
+            (
+                "\\N\t\\N",
+                detail.replace(FINALE_SERIES, "tt9000001"),
+                SEASON_REPLY.into(),
+                1,
+                "",
+            ),
+            (
+                "\\N\t\\N",
+                detail.into(),
+                SEASON_REPLY.replace(FINALE_8, "tt9000001"),
+                2,
+                "",
+            ),
+            (
+                "\\N\t\\N",
+                detail.replace("N/A", "7.9"),
+                SEASON_REPLY.into(),
+                1,
+                "7.9",
+            ),
+        ] {
+            let input = format!(
+                "tconst\tparentTconst\tseasonNumber\tepisodeNumber\n{FINALE_8}\t{FINALE_SERIES}\t{position}\n"
+            );
+            std::fs::write(fixture.0.join(EPISODES_FILE), gzipped(&input)).unwrap();
+            let (base, seen) = crate::Core::test_server::serve(vec![
+                ("GET", "i=tt37991305", 200, response),
+                ("GET", "Season=2", 200, season),
+            ]);
+            // The file follows a different order from the saved page.
+            let row = episode(FINALE_SERIES, Some(1), 3, FINALE_8, (NOW, NOW));
+            let mut library = catalog(vec![("episode", row.clone())]);
+            let found = missing::collect(
+                &library,
+                SearchScope::Episodes,
+                NOW + 1,
+                &AtomicBool::new(false),
+                &BTreeMap::new(),
+                Source::Directory(fixture.0.clone()),
+                Some(&mut test_omdb(&base)),
+            )
+            .unwrap();
+            let changed = apply_missing(&mut library, &found.episodes);
+            let mut after = row;
+            if !expected.is_empty() {
+                after.set_title_imdb_rating(expected);
+                after.set_imdb_rated_unix_secs(NOW + 1);
+            }
+            assert_eq!(
+                changed.len(),
+                usize::from(!expected.is_empty()),
+                "{position}"
+            );
+            assert_eq!(library.entries["episode"], after, "{position}");
+            let requests = seen.lock().unwrap();
+            assert_eq!(requests.len(), calls, "{position}");
+            if calls == 2 {
+                assert!(requests[1].target.contains("i=tt10946316"));
+                assert!(requests[1].target.contains("Season=2"));
+            }
+        }
+    }
+
+    #[test]
     fn finale_pair_keeps_cached_scores_when_the_detail_request_hits_the_quota() {
         let (base, seen) = test_server::serve(vec![
             ("GET", "Season=2", 200, SEASON_REPLY.replace("8.2", "N/A")),
