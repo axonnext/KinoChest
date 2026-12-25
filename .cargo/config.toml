@@ -1,3 +1,7 @@
+# The complete offline copy of the source has all libraries in dev/vendor, and
+# this file tells Cargo to use them. Without it Cargo downloads the libraries.
+include = [{ path = "../dev/offline.toml", optional = true }]
+
 # Link the C runtime statically. Windows does not include the Visual C++
 # Redistributable, so a dynamically linked build would not start on a clean
 # system. installer/build.ps1 rejects an executable that still imports it.
