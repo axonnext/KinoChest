@@ -1478,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn update_rechecks_conflicts_owner_and_settings_immediately_before_commit() {
+    fn update_rechecks_keys_owner_and_settings_immediately_before_commit() {
         let (base, root, src) = fixture("update-guard");
         transact(&root, &src, Action::Install, &PAYLOAD, usize::MAX).unwrap();
         let exe = root.join("kinochest.exe");
@@ -1486,13 +1486,17 @@ mod tests {
         let update = || transact(&root, &src, Action::Update, &PAYLOAD, usize::MAX);
         fs::write(&exe, "old").unwrap();
         fs::write(root.join("settings.axn2"), "saved").unwrap();
-        fs::write(root.join("data/keys.axn2"), "keys").unwrap();
-        for bad in ["KinoChest.owner", "keys.axn2"] {
-            assert!(probe().is_ok());
-            fs::write(root.join(bad), "invalid").unwrap();
-            assert!(update().is_err() && probe().is_err());
-            fs::remove_file(root.join(bad)).unwrap();
-        }
+        assert!(probe().is_ok());
+        let owner = root.join("KinoChest.owner");
+        fs::write(&owner, "invalid").unwrap();
+        assert!(update().is_err() && probe().is_err());
+        fs::remove_file(owner).unwrap();
+        let keys = root.join("data/keys.axn2");
+        fs::create_dir(&keys).unwrap();
+        assert!(update().is_err() && probe().is_err());
+        fs::remove_dir(&keys).unwrap();
+        fs::write(&keys, "keys").unwrap();
+        assert!(probe().is_ok());
         let duplicate = base.join("linked");
         fs::hard_link(root.join("settings.axn2"), &duplicate).unwrap();
         assert!(update().is_err() && probe().is_err());
@@ -1600,18 +1604,24 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_names_conflicting_personal_files_and_active_locks() {
-        let (base, root, src) = fixture("probe-conflicts");
+    fn a_probe_names_active_locks_and_leaves_second_copies_alone() {
+        let (base, root, src) = fixture("probe-locks");
         let probe = || inspect::preflight(&root, Action::Repair, &PAYLOAD);
         transact(&root, &src, Action::Install, &PAYLOAD, usize::MAX).unwrap();
-        let old = root.join("keys.axn2");
-        let new = root.join("data/keys.axn2");
         let owner = root.join("KinoChest.owner");
-        fs::write(&old, b"left").unwrap();
-        fs::write(&new, b"right").unwrap();
-        let message = probe().unwrap_err().to_string();
-        assert!(message.contains("Both keys.axn2") && !message.contains("left"));
-        fs::remove_file(&old).unwrap();
+        let copies = [
+            ("keys.axn2", "beside"),
+            ("data/keys.axn2", "in use"),
+            ("media_catalog.axn2", "an export"),
+            ("data/media_catalog.axn2", "another export"),
+        ];
+        for (name, content) in copies {
+            fs::write(root.join(name), content).unwrap();
+        }
+        assert!(probe().is_ok());
+        for action in [Action::Update, Action::Repair] {
+            transact(&root, &src, action, &PAYLOAD, usize::MAX).unwrap();
+        }
         fs::write(&owner, b"invalid").unwrap();
         assert!(probe().is_err());
         fs::remove_file(&owner).unwrap();
@@ -1626,7 +1636,9 @@ mod tests {
             assert!(probe().is_ok());
             assert_eq!(fs::read(&journal).unwrap(), b"pending");
         }
-        assert_eq!(fs::read(&new).unwrap(), b"right");
+        for (name, content) in copies {
+            assert_eq!(fs::read_to_string(root.join(name)).unwrap(), content);
+        }
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -2212,10 +2224,6 @@ mod tests {
                     assert!(r.join(UN).exists());
                 }
             }
-            "conflict" => {
-                fs::write(r.join("keys.axn2"), "other keys").unwrap();
-                assert!(go().is_err());
-            }
             "damage" => {
                 fs::write(s.join(f[1].0), "broken").unwrap();
                 assert!(go().is_err());
@@ -2247,7 +2255,6 @@ mod tests {
         repair,
         locked,
         rollback,
-        conflict,
         damage,
         foreign
     );

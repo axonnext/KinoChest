@@ -1,5 +1,6 @@
 //! The offline guide as Setup installs it: KCW_Help.html and the flat Help folder. Every page leads to
-//! every other page, every link and picture is there, and the text describes this release.
+//! every other page, every link and picture is there, and the text describes this release. The list
+//! of files in REFERENCE.md is checked against the source here as well.
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -223,6 +224,91 @@ fn every_picture_is_shown_and_described() {
         .filter(|name| name.ends_with(".png") && !shown.contains(name))
         .collect();
     assert!(unused.is_empty(), "Pictures that no page shows: {unused:?}");
+}
+
+/// A caption is a row with its label first. The words after it stay together only as plain text or in
+/// one span. Otherwise every bold word becomes a column of its own.
+#[test]
+fn the_words_of_a_caption_stay_together() {
+    let whole = Regex::new(
+        r"<figcaption><b>[^<]+</b> (?:[^<]+|<span>(?:[^<]|</?[bi]>)+</span>)</figcaption>",
+    )
+    .unwrap();
+    for (name, page) in &pages() {
+        assert_eq!(
+            whole.find_iter(&page.source).count(),
+            page.source.matches("<figcaption").count(),
+            "{name}"
+        );
+    }
+}
+
+/// The files that the tree under "Architecture" in REFERENCE.md names, a folder with a `/` at its
+/// end.
+fn listed_files(reference: &str) -> Vec<String> {
+    let (_, tree) = reference.split_once("```text\nKinoChest/\n").unwrap();
+    let (tree, _) = tree.split_once("\n```").unwrap();
+    let branch = Regex::new(r"^((?:│   |    )*)(?:├── |└── )(\S.*?)(?: +# .*)?$").unwrap();
+    let mut folders: Vec<String> = Vec::new();
+    let mut files = Vec::new();
+    for line in tree.lines() {
+        let found = branch.captures(line).unwrap_or_else(|| panic!("{line}"));
+        folders.truncate(found[1].chars().count() / 4);
+        for name in found[2].split(", ") {
+            files.push(format!("{}{name}", folders.concat()));
+        }
+        if found[2].ends_with('/') {
+            folders.push(found[2].to_string());
+        }
+    }
+    files
+}
+
+#[test]
+fn the_application_guide_lists_the_source_files() {
+    fn walk(folder: &str, found: &mut BTreeSet<String>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let path = format!("{folder}/{name}");
+            if fs::metadata(&path).unwrap().is_dir() {
+                walk(&path, found);
+            } else {
+                found.insert(path);
+            }
+        }
+    }
+    let reference = fs::read_to_string("REFERENCE.md").unwrap();
+    let listed = listed_files(&reference);
+    let once: BTreeSet<_> = listed.iter().collect();
+    assert_eq!(once.len(), listed.len(), "a file is listed twice");
+    let mut source = BTreeSet::new();
+    for folder in ["src/KinoChest", "tests"] {
+        walk(folder, &mut source);
+    }
+    for name in &listed {
+        // The arrows are listed together: `scroll-*.svg`.
+        let there = match name.split_once('*') {
+            Some((start, end)) => source
+                .iter()
+                .any(|path| path.starts_with(start) && path.ends_with(end)),
+            None => fs::exists(name).unwrap(),
+        };
+        assert!(there, "{name} is listed and does not exist");
+    }
+    let missing: Vec<_> = source
+        .iter()
+        .filter(|path| {
+            let implied = path.ends_with("/mod.rs")
+                || path.ends_with("/tests.rs")
+                || path.contains("/tests/");
+            !implied
+                && !listed.iter().any(|name| match name.split_once('*') {
+                    Some((start, end)) => path.starts_with(start) && path.ends_with(end),
+                    None => name == *path,
+                })
+        })
+        .collect();
+    assert!(missing.is_empty(), "REFERENCE.md does not list {missing:?}");
 }
 
 #[test]

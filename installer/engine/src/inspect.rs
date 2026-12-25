@@ -64,17 +64,8 @@ pub(super) fn layout(root: &Path, action: Action) -> Result<Layout> {
         }
         layout.fresh_install = action == Action::Install;
     }
-    for (top, stored) in [
-        ("keys.axn2", "data/keys.axn2"),
-        ("media_catalog.axn2", "data/media_catalog.axn2"),
-    ] {
-        let at_root = check(&root.join(top), false)?;
-        if check(&root.join(stored), false)? && at_root {
-            return Err(Error::other(format!(
-                "Both {top} and {stored} exist. Check both copies before continuing."
-            )));
-        }
-    }
+    // KinoChest would refuse to start with anything but a file there.
+    check(&root.join("data/keys.axn2"), false)?;
     Ok(layout)
 }
 

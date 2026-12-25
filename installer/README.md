@@ -1,4 +1,4 @@
-# KinoChest Setup 1.0.0
+# KinoChest Setup 1.1.1
 
 [Project overview](../README.md) · [Uninstaller](../uninstaller/README.md) · [Windows checks](../docs/WINDOWS-VERIFICATION.md) · [Build and signing notes](../packaging/SIGNING.md)
 
@@ -6,7 +6,7 @@ KinoChest is free software under the [GNU General Public License, version 3](../
 
 ## Windows installation
 
-Run `KinoChest-1.0.0-Windows-x64-Setup.exe` from the intended user's Windows desktop. Approve the administrator prompt. If Setup cannot identify the desktop account on a first installation, it stops. Sign in as the intended user and run Setup again from that desktop.
+Run `KinoChest-1.1.1-Windows-x64-Setup.exe` from the intended user's Windows desktop. Approve the administrator prompt. If Setup cannot identify the desktop account on a first installation, it stops. Sign in as the intended user and run Setup again from that desktop.
 
 Setup carries KinoChest, its offline Help and the uninstaller. It installs them in the system's 64-bit Program Files folder under KinoChest, registers the app in Installed apps and creates a desktop shortcut. The KinoChest folder on the Start menu has **KinoChest**, **Uninstall KinoChest** and **Help**. The last page offers **Open KinoChest** after a successful installation, update or repair. The checkbox starts unchecked. Select it before choosing **Finish** if you want KinoChest to open immediately. Silent setup leaves KinoChest closed. Choose **Library → Add Library…** to add a video folder.
 
@@ -111,9 +111,9 @@ A repair preserves the chosen library. So does installing over a library that yo
 
 ## Deployment
 
-From an elevated command prompt, run `KinoChest-1.0.0-Windows-x64-Setup.exe /S` for silent installation. For silent removal, see the [uninstaller](../uninstaller/README.md#unattended-use). Setup always selects the system's 64-bit Program Files folder, including when a directory override is supplied. Use an interactive desktop account for the first installation.
+From an elevated command prompt, run `KinoChest-1.1.1-Windows-x64-Setup.exe /S` for silent installation. For silent removal, see the [uninstaller](../uninstaller/README.md#unattended-use). Setup always selects the system's 64-bit Program Files folder, including when a directory override is supplied. Use an interactive desktop account for the first installation.
 
-Use `KinoChest-1.0.0-Windows-x64-Setup.exe /S /VERIFY` for a read-only file check against this package. Exit code 0 indicates success and 4 indicates differences. A silent install refuses to replace an unversioned executable. Run Setup interactively to review that case.
+Use `KinoChest-1.1.1-Windows-x64-Setup.exe /S /VERIFY` for a read-only file check against this package. Exit code 0 indicates success and 4 indicates differences. A silent install refuses to replace an unversioned executable. Run Setup interactively to review that case.
 
 Other exit codes include 10 if Setup or the uninstaller is already running, 11 for unsupported architecture, 12 for registration mismatch, 13 for a downgrade, 14 for an installation change or unknown version requiring review, 15 for a page creation failure, 16 for a failed readiness check, 20 for a file operation failure, 21 for registration or shortcut failure and 23 for a failed final check. NSIS may return other codes for cancellation or startup errors.
 

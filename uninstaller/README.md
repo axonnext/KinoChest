@@ -1,4 +1,4 @@
-# KinoChest Uninstaller 1.0.0
+# KinoChest Uninstaller 1.1.1
 
 [Project overview](../README.md) · [Setup guide](../installer/README.md) · [Windows checks](../docs/WINDOWS-VERIFICATION.md)
 

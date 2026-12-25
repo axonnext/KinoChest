@@ -56,6 +56,23 @@ try {
     }
     Write-Host 'PASS releases link the C runtime statically'
 
+    # The repository has no copy of the libraries. A configuration that points Cargo at one would stop every build there.
+    function Assert-CargoSources([string]$Text, [bool]$Bundled) {
+        if ($Text -cmatch '(?m)^[ \t]*(?:\[source\b|replace-with\b|directory\b)') { throw 'Keep the settings for the bundled libraries in dev/offline.toml.' }
+        if ($Bundled -and $Text -cnotmatch '(?m)^include = \[\{ path = "\.\./dev/offline\.toml", optional = true \}\]\r?$') {
+            throw '.cargo/config.toml must include dev/offline.toml, which points Cargo at the bundled libraries.'
+        }
+    }
+    $include = 'include = [{ path = "../dev/offline.toml", optional = true }]'
+    $bundled = Test-Path -LiteralPath dev/vendor
+    Assert-CargoSources (Get-Content -LiteralPath .cargo/config.toml -Raw) $bundled
+    if ($bundled) { $null = Get-PlainFile 'dev/offline.toml' }
+    Assert-CargoSources '' $false
+    Assert-CargoSources $include $true
+    foreach ($config in '', 'include = ["../dev/offline.toml"]') { Assert-Rejected "The configuration '$config'" { Assert-CargoSources $config $true } }
+    Assert-Rejected 'A configuration that needs the bundled libraries' { Assert-CargoSources "$include`n[source.crates-io]`nreplace-with = `"offline`"`n" $false }
+    Write-Host 'PASS Cargo uses the bundled libraries only where they are'
+
     # A workflow may publish Setup and nothing else. A folder, a wildcard or a loose program would not do.
     foreach ($workflow in '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml') {
         $uploads = 0
@@ -190,9 +207,10 @@ try {
         , $image
     }
     # The version block of a Windows program: numbers, then text at aligned places.
-    function New-VersionBlock([string]$File = '1.2.3', [string]$Product = '1.2.3', [int]$FileBuild = 0, [int]$ProductBuild = 0) {
+    function New-VersionBlock([string]$File = '1.2.3', [string]$Product = '1.2.3', [int]$FileBuild = 0, [int]$ProductBuild = 0,
+        [int]$MajorMinor = 0x10002, [int]$Fix = 3) {
         $wide = { param([string]$Text) [Text.Encoding]::Unicode.GetBytes($Text) }
-        $numbers = foreach ($value in 0x10002, (0x30000 + $FileBuild), 0x10002, (0x30000 + $ProductBuild)) { [BitConverter]::GetBytes([uint32]$value) }
+        $numbers = foreach ($value in $MajorMinor, ($Fix * 65536 + $FileBuild), $MajorMinor, ($Fix * 65536 + $ProductBuild)) { [BitConverter]::GetBytes([uint32]$value) }
         [byte[]]((& $wide "VS_VERSION_INFO`0`0") + @(0xbd, 0x04, 0xef, 0xfe, 0, 0, 1, 0) + $numbers +
             (& $wide "FileVersion`0`0$File`0ProductVersion`0$Product`0"))
     }
@@ -210,6 +228,15 @@ try {
         if ($case[1]) { Assert-StaticRuntime $file } else { Assert-Rejected "A program with $($case[0])" { Assert-StaticRuntime $file } }
     }
     Assert-WindowsVersion (New-TestFile 'image.exe' ([byte[]]($plain + (New-VersionBlock)))) '1.2.3' 'The test program'
+    # In 1.0.1 the four version words and the preceding structure version
+    # all have the same value. A search can land one word too early.
+    $same = @{ File = '1.0.1'; Product = '1.0.1'; MajorMinor = 0x10000; Fix = 1 }
+    $valid = New-VersionBlock @same
+    Assert-WindowsVersion (New-TestFile 'image.exe' ([byte[]]($plain + $valid))) '1.0.1' 'The test program'
+    $wrong = New-VersionBlock @same -ProductBuild 1
+    Assert-Rejected 'Overlapping version words with a wrong product build' {
+        Assert-WindowsVersion (New-TestFile 'image.exe' ([byte[]]($plain + $wrong))) '1.0.1' 'The test program'
+    }
     foreach ($block in (New-VersionBlock -File '1.2.3.0'), (New-VersionBlock -Product '1.2.4'), (New-VersionBlock -FileBuild 1),
         (New-VersionBlock -ProductBuild 1), [byte[]]@(0)) {
         Assert-Rejected 'A program with another version' { Assert-WindowsVersion (New-TestFile 'image.exe' ([byte[]]($plain + $block))) '1.2.3' 'The test program' }

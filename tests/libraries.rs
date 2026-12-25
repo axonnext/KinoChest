@@ -32,6 +32,52 @@ fn cargo_downloads_every_library_in_its_locked_version() {
     }
 }
 
+/// `.github/workflows/check-duplicates.ps1` checks that the program's own libraries have a text.
+#[test]
+fn the_notices_list_the_libraries_of_all_three_lockfiles() {
+    use std::collections::BTreeMap;
+    let mut wanted = BTreeMap::new();
+    for lock in [
+        "Cargo.lock",
+        "installer/engine/Cargo.lock",
+        "uninstaller/engine/Cargo.lock",
+    ] {
+        for package in read(lock)["package"].as_array().unwrap() {
+            if package.get("source").is_some() {
+                let of = |key: &str| package[key].as_str().unwrap();
+                wanted.insert(format!("{} {}", of("name"), of("version")), lock);
+            }
+        }
+    }
+    let notices = fs::read_to_string("THIRD-PARTY-NOTICES.txt").unwrap();
+    let (_, notices) = notices.split_once("\nPackage inventory\n").unwrap();
+    let (inventory, texts) = notices.split_once("\nNotices and licence texts\n").unwrap();
+    // The texts are numbered in their order.
+    let mut count = 0;
+    for line in texts.lines() {
+        if line == format!("[{}]", count + 1) {
+            count += 1;
+        }
+    }
+    let mut listed = 0;
+    for row in inventory.lines().filter(|row| !row.is_empty()) {
+        let mut parts = row.split("   ");
+        let library = parts.next().unwrap();
+        assert!(wanted.contains_key(library), "{library} is in no lockfile");
+        assert!(!parts.next().unwrap().is_empty(), "{library}");
+        if let Some(numbers) = parts.next() {
+            let numbers = numbers.trim_matches(['[', ']']);
+            for number in numbers.split(", ") {
+                let number: usize = number.parse().unwrap();
+                assert!((1..=count).contains(&number), "{library}: [{number}]");
+            }
+        }
+        listed += 1;
+        assert_eq!(parts.next(), None, "{library}");
+    }
+    assert_eq!(listed, wanted.len(), "a library is missing or listed twice");
+}
+
 #[test]
 fn axon_and_slint_are_pinned_in_the_manifest_and_the_lockfile() {
     let manifest = read("Cargo.toml");

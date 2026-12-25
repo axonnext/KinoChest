@@ -103,7 +103,11 @@ function Assert-WindowsVersion([string]$Path, [string]$Version, [string]$Name) {
     $major, $minor, $fix = $Version -split '\.' | ForEach-Object { [uint32]$_ }
     $pair = [BitConverter]::GetBytes([uint32]($major * 65536 + $minor)) + [BitConverter]::GetBytes([uint32]($fix * 65536))
     $numbers = ConvertTo-Image ($pair + $pair)
-    if ($at -lt 0 -or $image.IndexOf($numbers, $at, [StringComparison]::Ordinal) -ne $at + $fixed.Length + 4) {
+    # Skip the structure version. For 1.0.1 it matches all four words
+    # that follow, so the first occurrence need not be the file version.
+    $offset = $at + $fixed.Length + 4
+    if ($at -lt 0 -or $offset + $numbers.Length -gt $image.Length -or
+        ![string]::Equals($image.Substring($offset, $numbers.Length), $numbers, [StringComparison]::Ordinal)) {
         throw "$Name does not have version $Version."
     }
     foreach ($key in 'FileVersion', 'ProductVersion') {
