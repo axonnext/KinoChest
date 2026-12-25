@@ -5,6 +5,9 @@
 /KinoChest-*.zip
 /KinoChest-*-Setup.exe
 
+# The libraries of the complete offline copy
+/dev/
+
 # Settings, keys and libraries of a copy that runs from this folder
 /settings.axn2
 /data/
