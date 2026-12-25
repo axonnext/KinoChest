@@ -1,5 +1,13 @@
 # KinoChest release notes
 
+## [1.1.2] — 2026-12-25
+
+### Matching
+
+* **Fix Series Match…** on a show’s page corrects a show that has the wrong information. The show you choose replaces the title, years, rating, plot, poster, genre and web link on that page. Until now this was only in the right-click menu of the show’s cover or row.
+* The page stays open with the corrected show, even if one of its files could not be looked up.
+* A rating or an IMDb link from the wrong show no longer stays behind when the right show has none of its own.
+
 ## [1.1.1] — 2026-12-25
 
 ### Playing and keeping track

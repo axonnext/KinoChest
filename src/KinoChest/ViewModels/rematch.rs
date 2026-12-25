@@ -23,7 +23,7 @@ use crate::Core::{
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -201,22 +201,77 @@ fn reviewed(st: &AppState, record_key: &str) -> Result<(PathBuf, rematch::Select
     Ok((folder, selection))
 }
 
+/// What the title chosen is looked up for, on a worker.
+struct Work {
+    fix: Fix,
+    pick: Chosen,
+    targets: rematch::Targets,
+    expected: HashMap<String, rematch::SelectedFile>,
+}
+
+impl Work {
+    /// `None` once the library was closed.
+    fn look_up(self, services: &mut FixMatchServices) -> Option<Found> {
+        let Self {
+            fix,
+            pick,
+            targets,
+            expected,
+        } = self;
+        let pick = if fix.whole_show {
+            services.series_choice(pick)
+        } else {
+            Ok(pick)
+        };
+        let results = match pick {
+            Ok(pick) => {
+                let imdb_id = match &pick {
+                    Chosen::Imdb(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                Ok(rematch::resolve_selection(
+                    &fix.folder,
+                    &fix.root_id,
+                    targets,
+                    &expected,
+                    imdb_id,
+                    &fix.cancel,
+                    |path, parsed, stamp| services.apply(&pick, path, parsed, stamp),
+                )?)
+            }
+            Err(why) => Err(why),
+        };
+        Some(Found {
+            fix,
+            results,
+            expected,
+        })
+    }
+}
+
+/// What a Fix Match found.
+struct Found {
+    fix: Fix,
+    /// The record for each video, or why the title chosen cannot be a whole show.
+    results: Result<Vec<rematch::MatchResult>, String>,
+    expected: HashMap<String, rematch::SelectedFile>,
+}
+
 /// Applies a title chosen on TMDB (`tmdb:movie/603`, `tmdb:tv/1396`, or a page address on
 /// themoviedb.org), a show chosen on TVDb (`tvdb:81189`, a show's page address, or the number), or
-/// an IMDb ID (movie, series, or episode) to one entry; or, from a series' context menu (by its
-/// cover key), a show to every episode of the show. Returns whether it started, which closes the
-/// dialog.
+/// an IMDb ID (movie, series, or episode) to one entry; or, from a series' page or context menu (by
+/// its cover key), a show to every episode of the show. Returns whether it started, which closes
+/// the dialog.
 fn apply(ui: &MainWindow, record_key: &str, chosen: &str) -> bool {
-    let page = ui.global::<RematchData>();
     let refuse = |why: String| {
-        page.set_input_error(why.into());
+        ui.global::<RematchData>().set_input_error(why.into());
         false
     };
-    let rc = app();
-    let (folder, selection) = match reviewed(&rc.borrow(), record_key) {
-        Ok(found) => found,
+    let (work, applying) = match begin(ui, record_key, chosen) {
+        Ok(started) => started,
         Err(why) => return refuse(why),
     };
+    let rc = app();
     let (api_key, tvdb, tmdb) = {
         let st = rc.borrow();
         (
@@ -225,12 +280,46 @@ fn apply(ui: &MainWindow, record_key: &str, chosen: &str) -> bool {
             TmdbToken::new(&st.config.tmdb_read_access_token),
         )
     };
+    let revision = work.fix.revision;
+    let weak = ui.as_weak();
+    let worker = background::submit(Interactive, move || {
+        let cancel = Arc::clone(&work.fix.cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut services = FixMatchServices::new(api_key, tvdb, tmdb, cancel);
+        let Some(found) = work.look_up(&mut services) else {
+            return;
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                install(&ui, found);
+            }
+        });
+    });
+    if let Err(err) = worker {
+        release_rematch(&mut rc.borrow_mut().rematch.revisions, revision);
+        return refuse(format!("Could not start Fix Match. {err}"));
+    }
+    rc.borrow_mut().rematch.selection = None;
+    set_status(ui, applying);
+    true
+}
+
+/// Checks the title chosen and notes the videos it is for, before anything is asked. Also what the
+/// status line says meanwhile.
+fn begin(ui: &MainWindow, record_key: &str, chosen: &str) -> Result<(Work, String), String> {
+    let rc = app();
+    let mut st = rc.borrow_mut();
+    let (folder, selection) = reviewed(&st, record_key)?;
     let whole_show = selection.targets.whole_show;
-    let has_omdb = !api_key.trim().is_empty();
-    let pick = match match_choice(chosen, whole_show, has_omdb, tvdb.is_set(), tmdb.is_set()) {
-        Ok(pick) => pick,
-        Err(why) => return refuse(why),
-    };
+    let pick = match_choice(
+        chosen,
+        whole_show,
+        !st.config.omdb_api_key.trim().is_empty(),
+        TvdbCredentials::new(&st.config.tvdb_api_key, &st.config.tvdb_pin).is_set(),
+        TmdbToken::new(&st.config.tmdb_read_access_token).is_set(),
+    )?;
     let (targets, expected) = selection.into_work();
     let total = targets.keys.len();
     // A direct row action has no Episode Info page underneath it.
@@ -241,7 +330,7 @@ fn apply(ui: &MainWindow, record_key: &str, chosen: &str) -> bool {
         && !ui.global::<DetailsData>().get_state().visible;
     let origin = from_row.then(|| {
         (
-            page.get_session(),
+            ui.global::<RematchData>().get_session(),
             series.get_selected_file(),
             record_key.to_owned(),
         )
@@ -256,88 +345,38 @@ fn apply(ui: &MainWindow, record_key: &str, chosen: &str) -> bool {
         Chosen::Tvdb(show) => format!("Applying TVDb show {show}{to}…"),
         Chosen::Imdb(id) => format!("Applying IMDb ID {id}{to}…"),
     };
-    let fix = {
-        let mut st = rc.borrow_mut();
-        st.rematch.next_revision += 1;
-        let revision = st.rematch.next_revision;
-        for key in &targets.keys {
-            st.rematch.revisions.insert(key.clone(), revision);
-        }
-        Fix {
-            revision,
-            generation: st.catalog_generation,
-            folder,
-            root_id: st.catalog.root_identity.clone(),
-            cancel: st.metadata.cancel.clone(),
-            whole_show,
-            total,
-            origin,
-        }
-    };
-    let revision = fix.revision;
-    let weak = ui.as_weak();
-    let worker = background::submit(Interactive, move || {
-        if fix.cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        let mut services = FixMatchServices::new(api_key, tvdb, tmdb, fix.cancel.clone());
-        let pick = if whole_show {
-            services.series_choice(pick)
-        } else {
-            Ok(pick)
-        };
-        let pick = match pick {
-            Ok(pick) => pick,
-            Err(error) => {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = weak.upgrade() else { return };
-                    let rc = app();
-                    let mut st = rc.borrow_mut();
-                    if fix.is_current(&st) {
-                        finish_rematch(&ui, &mut st, fix.revision, 0, error);
-                    }
-                });
-                return;
-            }
-        };
-        let imdb_id = match &pick {
-            Chosen::Imdb(id) => Some(id.as_str()),
-            _ => None,
-        };
-        let Some(results) = rematch::resolve_selection(
-            &fix.folder,
-            &fix.root_id,
-            targets,
-            &expected,
-            imdb_id,
-            &fix.cancel,
-            |path, parsed, stamp| services.apply(&pick, path, parsed, stamp),
-        ) else {
-            return;
-        };
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
-                install(&ui, fix, results, &expected);
-            }
-        });
-    });
-    if let Err(err) = worker {
-        release_rematch(&mut rc.borrow_mut().rematch.revisions, revision);
-        return refuse(format!("Could not start Fix Match. {err}"));
+    st.rematch.next_revision += 1;
+    let revision = st.rematch.next_revision;
+    for key in &targets.keys {
+        st.rematch.revisions.insert(key.clone(), revision);
     }
-    rc.borrow_mut().rematch.selection = None;
-    set_status(ui, applying);
-    true
+    let fix = Fix {
+        revision,
+        generation: st.catalog_generation,
+        folder,
+        root_id: st.catalog.root_identity.clone(),
+        cancel: st.metadata.cancel.clone(),
+        whole_show,
+        total,
+        origin,
+    };
+    let work = Work {
+        fix,
+        pick,
+        targets,
+        expected,
+    };
+    Ok((work, applying))
 }
 
 /// Puts the records found into the catalogue, except for a video that was deleted, changed, or sent
 /// to another Fix Match meanwhile.
-fn install(
-    ui: &MainWindow,
-    fix: Fix,
-    results: Vec<rematch::MatchResult>,
-    expected: &HashMap<String, rematch::SelectedFile>,
-) {
+fn install(ui: &MainWindow, found: Found) {
+    let Found {
+        fix,
+        results,
+        expected,
+    } = found;
     let rc = app();
     let mut st = rc.borrow_mut();
     if !fix.is_current(&st) || st.catalog_folder.as_deref() != Some(fix.folder.as_path()) {
@@ -348,6 +387,13 @@ fn install(
         finish_rematch(ui, &mut st, fix.revision, 0, message.into());
         return;
     }
+    let results = match results {
+        Ok(results) => results,
+        Err(why) => {
+            finish_rematch(ui, &mut st, fix.revision, 0, why);
+            return;
+        }
+    };
     let mut selection = ViewSelection::open(ui, &st);
     if let Some((session, selected, key)) = &fix.origin
         && *session == ui.global::<RematchData>().get_session()
@@ -359,6 +405,7 @@ fn install(
     }
     let shelves = merge::series_shelves(&st.catalog);
     let mut edits = RecordEdits::default();
+    let mut corrected = HashSet::new();
     let (mut updated, mut failed) = (0, 0);
     let mut first_error = None;
     for (key, outcome) in results {
@@ -379,7 +426,12 @@ fn install(
                         .get_or_insert_with(|| "The video changed. Rescan it first.".to_string());
                     continue;
                 }
-                merge::keep_live_choices(&mut record, current);
+                if fix.whole_show {
+                    merge::keep_show_choices(&mut record, current);
+                    corrected.insert(key.clone());
+                } else {
+                    merge::keep_live_choices(&mut record, current);
+                }
                 if *current != record {
                     edits.note(&key, current, &record);
                     st.catalog.entries.insert(key, record);
@@ -391,6 +443,9 @@ fn install(
                 first_error.get_or_insert(err);
             }
         }
+    }
+    if fix.whole_show {
+        selection.follow_corrected(&corrected);
     }
     if !edits.keys.is_empty() {
         let state = &mut *st;
@@ -496,6 +551,316 @@ fn fix_match_separates_a_pasted_date_without_overriding_the_year_field() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        Core::{
+            fixtures::episode,
+            models::AxonCatalogRecord,
+            omdb::OmdbClient,
+            scanner::{compute_fingerprint, tests::touch},
+            shelf,
+            test_server::serve,
+            tmdb::TmdbClient,
+            tvdb::TvdbClient,
+        },
+        ViewModels::{ItemActions, menus, series::open_cover, session::Session},
+    };
+
+    const WRONG: &str = "/@series:id:tt7800001";
+    const RIGHT: &str = "/@series:id:tt7300001";
+
+    fn file(number: u32) -> String {
+        format!("Lantern Bay/Season 1/Lantern Bay S01E{number:02}.mkv")
+    }
+
+    /// Three episodes of a show, matched to an older one of the same name.
+    fn wrong_show(session: &Session) {
+        let rc = app();
+        let mut st = rc.borrow_mut();
+        let folder = st.catalog_folder.clone().unwrap();
+        for number in 1..=3 {
+            let path = touch(&folder, &file(number), 40 + number as usize);
+            let mut row = episode("tt7800001", "2001 - 2003", 1, number);
+            let AxonCatalogRecord::TvSeriesEpisode {
+                show_name,
+                series_tvdb_id,
+                episode_tvdb_id,
+                series_tmdb_id,
+                series_plot,
+                series_imdb_rating,
+                details,
+                last_lookup_unix_secs,
+                imdb_rated_unix_secs,
+                ..
+            } = &mut row
+            else {
+                unreachable!()
+            };
+            *show_name = "Lantern Bay (Old)".into();
+            *series_tvdb_id = "7800".into();
+            *episode_tvdb_id = format!("7800{number}");
+            *series_tmdb_id = "2996".into();
+            *series_plot = "Old plot.".into();
+            *series_imdb_rating = "8.5".into();
+            details.genre = "Comedy".into();
+            details.imdb_rating = "8.1".into();
+            details.poster_url = "https://artworks.thetvdb.com/old.jpg".into();
+            *last_lookup_unix_secs = 1_700_000_000;
+            *imdb_rated_unix_secs = 1_700_000_000;
+            assert!(row.set_episode_imdb_id(&format!("tt780000{}", number + 1)));
+            row.set_watched(number == 1);
+            row.set_shelf_genre("Family".into());
+            row.set_raw_filename(format!("Lantern Bay S01E{number:02}.mkv"));
+            row.set_file_path(path.display().to_string());
+            row.set_fingerprint(compute_fingerprint(&path).unwrap());
+            st.catalog.entries.insert(file(number), row);
+        }
+        st.catalog.library_root = folder.display().to_string();
+        st.catalog.reindex_series();
+        drop(st);
+        open_cover(&session.ui, WRONG);
+        let page = session.ui.global::<SeriesData>().get_state();
+        assert!(page.visible);
+        assert_eq!(page.title, "Lantern Bay (Old)");
+        assert_eq!(page.subtitle, "2001 - 2003 · 3 episodes · 1 watched");
+        assert_eq!(
+            app().borrow().series.poster,
+            "https://artworks.thetvdb.com/old.jpg"
+        );
+    }
+
+    /// The services as they know the show the files are of. TVDb lists two of its episodes.
+    fn right_show() -> Vec<(&'static str, &'static str, u16, String)> {
+        let season = r#"{"id":1,"season_number":1,"episodes":[
+            {"id":731,"season_number":1,"episode_number":1,"name":"Fog"},
+            {"id":732,"season_number":1,"episode_number":2,"name":"Tide"}]}"#;
+        let show = r#"{"id":4410,"name":"Lantern Bay","first_air_date":"2019-02-03",
+            "last_air_date":"2022-05-01","status":"Ended","overview":"New plot.",
+            "poster_path":"/new.jpg","genres":[{"id":1,"name":"Mystery"}],
+            "seasons":[{"season_number":1,"episode_count":2},{"season_number":2,"episode_count":9}],
+            "external_ids":{"imdb_id":"tt7300001"}}"#;
+        let omdb = |number: u32| {
+            format!(
+                r#"{{"Title":"Part {number}","Season":"1","Episode":"{number}","imdbID":"tt730000{}","imdbRating":"7.0","seriesID":"tt7300001","Type":"episode","Response":"True"}}"#,
+                number + 1
+            )
+        };
+        let mut routes = vec![
+            (
+                "POST",
+                "/v4/login",
+                200,
+                r#"{"status":"success","data":{"token":"t"}}"#.into(),
+            ),
+            (
+                "GET",
+                "/v4/series/7300/extended",
+                200,
+                r#"{"status":"success","data":{"id":7300,
+                "name":"Lantern Bay","firstAired":"2019-02-03","lastAired":"2022-05-01",
+                "status":{"name":"Ended"},"image":"https://artworks.thetvdb.com/new.jpg",
+                "overview":"New plot.","genres":[{"name":"Mystery"}],
+                "remoteIds":[{"id":"tt7300001","sourceName":"IMDB"}]}}"#
+                    .into(),
+            ),
+            (
+                "GET",
+                "/v4/series/7300/episodes/official/eng",
+                200,
+                r#"{"status":"success","data":{"episodes":[
+                {"id":73001,"seasonNumber":1,"number":1,"name":"Fog"},
+                {"id":73002,"seasonNumber":1,"number":2,"name":"Tide"},
+                {"id":73003,"seasonNumber":2,"number":1,"name":"Ebb"}]},"links":{"next":null}}"#
+                    .into(),
+            ),
+            ("GET", "/3/tv/4410/season/1", 200, season.into()),
+            ("GET", "/3/tv/4410", 200, show.into()),
+            ("GET", "i=tt7300001&type=series", 200, OMDB_SHOW.into()),
+        ];
+        for number in 1..=3 {
+            routes.push((
+                "GET",
+                ["Episode=1", "Episode=2", "Episode=3"][number as usize - 1],
+                200,
+                omdb(number),
+            ));
+        }
+        routes.push(("GET", "i=tt7300001", 200, OMDB_SHOW.into()));
+        routes
+    }
+
+    const OMDB_SHOW: &str = r#"{"Title":"Lantern Bay","Year":"2019–2022","Type":"series",
+        "imdbID":"tt7300001","totalSeasons":"2","imdbRating":"7.7","Genre":"Mystery",
+        "Poster":"https://m.media-amazon.com/new.jpg","Plot":"New plot.","Response":"True"}"#;
+
+    /// Fix Match as the window runs it, with the services answering from `base`.
+    fn fix(ui: &MainWindow, chosen: &str, base: &str, omdb: &str, tvdb: &str, tmdb: &str) {
+        {
+            let rc = app();
+            let mut st = rc.borrow_mut();
+            st.config.omdb_api_key = omdb.into();
+            st.config.tvdb_api_key = tvdb.into();
+            st.config.tmdb_read_access_token = tmdb.into();
+        }
+        let mut services = FixMatchServices::with_clients(
+            || OmdbClient::with_endpoint(omdb.into(), None, format!("{base}/"), true),
+            TvdbClient::with_endpoint(
+                TvdbCredentials::new(tvdb, ""),
+                None,
+                format!("{base}/v4"),
+                true,
+            ),
+            TmdbClient::with_endpoint(TmdbToken::new(tmdb), None, format!("{base}/3"), true),
+        );
+        let key = ui.global::<RematchData>().get_record_key();
+        let (work, _) = begin(ui, key.as_str(), chosen).unwrap();
+        ui.global::<RematchData>().set_shown(false);
+        install(ui, work.look_up(&mut services).unwrap());
+    }
+
+    fn ask_for_the_show(ui: &MainWindow) {
+        ui.global::<ItemActions>().invoke_menu_chosen(
+            ui.global::<SeriesData>().get_state().cover_key,
+            "fix".into(),
+        );
+        assert!(ui.global::<RematchData>().get_shown());
+    }
+
+    #[test]
+    fn the_button_on_a_shows_page_opens_fix_match_for_the_show() {
+        let session = Session::start("fix-button");
+        let ui = &session.ui;
+        register(ui);
+        menus::register(ui);
+        wrong_show(&session);
+        let fix = ui.global::<RematchData>();
+        // Below Plot, at the smallest size the window can have, as it opens first, and larger.
+        for (width, height, x, y) in [
+            (900, 470, 138., 257.),
+            (1080, 550, 138., 325.),
+            (1500, 940, 318., 428.),
+        ] {
+            session.show(width, height);
+            assert!(!fix.get_shown());
+            session.click(x, y);
+            assert!(fix.get_shown(), "{width} × {height}");
+            assert_eq!(fix.get_record_key(), WRONG);
+            assert_eq!(
+                fix.get_subject(),
+                "Show: Lantern Bay (Old) (2001 - 2003) · 3 episodes"
+            );
+            fix.set_shown(false);
+            session.draw();
+            assert!(ui.global::<SeriesData>().get_state().visible);
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn the_show_chosen_replaces_all_that_its_page_says() {
+        let session = Session::start("wrong-show");
+        let ui = &session.ui;
+        register(ui);
+        menus::register(ui);
+        for (chosen, omdb, tvdb, tmdb, link, poster, rating) in [
+            (
+                "tvdb:7300",
+                "",
+                "key",
+                "",
+                "https://thetvdb.com/dereferrer/series/7300",
+                "https://artworks.thetvdb.com/new.jpg",
+                "",
+            ),
+            (
+                "tmdb:tv/4410",
+                "",
+                "",
+                "key",
+                "https://www.imdb.com/title/tt7300001/",
+                "https://image.tmdb.org/t/p/w342/new.jpg",
+                "",
+            ),
+            (
+                "tt7300001",
+                "key",
+                "",
+                "",
+                "https://www.imdb.com/title/tt7300001/",
+                "https://m.media-amazon.com/new.jpg",
+                "7.7",
+            ),
+        ] {
+            wrong_show(&session);
+            let (base, _server) = serve(right_show());
+            ask_for_the_show(ui);
+            fix(ui, chosen, &base, omdb, tvdb, tmdb);
+            assert_eq!(ui.get_status_text(), "Match updated for all 3 episodes.");
+            let page = ui.global::<SeriesData>().get_state();
+            assert!(page.visible, "{chosen}");
+            assert_eq!(page.cover_key, RIGHT);
+            assert_eq!(page.title, "Lantern Bay");
+            assert_eq!(page.subtitle, "2019 - 2022 · 3 episodes · 1 watched");
+            assert_eq!(page.genre, "Mystery");
+            assert_eq!(page.shelf_index, 0, "Automatic");
+            assert_eq!(page.plot, "New plot.");
+            assert_eq!(page.imdb_rating, rating);
+            assert_eq!(page.imdb_url, link);
+            let st = app();
+            let st = st.borrow();
+            assert_eq!(st.series.poster, poster);
+            // Not a word of the old show is left behind.
+            let saved = format!("{:?}", st.catalog.entries);
+            for old in [
+                "tt7800", "\"7800", "\"2996", "(Old)", "Old plot", "old.jpg", "Comedy", "Family",
+                "- 2003", "\"8.5",
+            ] {
+                assert!(!saved.contains(old), "{chosen}: {old}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_goes_on_with_the_show_chosen_when_a_file_could_not_be_looked_up() {
+        let session = Session::start("changed-file");
+        let ui = &session.ui;
+        register(ui);
+        menus::register(ui);
+        wrong_show(&session);
+        let (base, _server) = serve(right_show());
+        ask_for_the_show(ui);
+        let folder = app().borrow().catalog_folder.clone().unwrap();
+        touch(&folder, &file(3), 90);
+        fix(ui, "tvdb:7300", &base, "", "key", "");
+        let said = ui.get_status_text();
+        assert!(
+            said.starts_with("Match updated for 2 of the 3 episodes;"),
+            "{said}"
+        );
+        let page = ui.global::<SeriesData>().get_state();
+        assert!(page.visible);
+        assert_eq!(page.cover_key, RIGHT);
+        assert_eq!(page.title, "Lantern Bay");
+        assert_eq!(page.plot, "New plot.");
+        let rc = app();
+        let st = rc.borrow();
+        assert_eq!(shelf::series_episodes(&st.catalog, "id:tt7300001").len(), 2);
+        assert_eq!(shelf::series_episodes(&st.catalog, "id:tt7800001").len(), 1);
+    }
+
+    #[test]
+    fn a_show_that_has_left_the_catalogue_is_named_instead_of_corrected() {
+        let session = Session::start("gone-show");
+        let ui = &session.ui;
+        register(ui);
+        menus::register(ui);
+        ui.global::<ItemActions>()
+            .invoke_menu_chosen(WRONG.into(), "fix".into());
+        assert!(!ui.global::<RematchData>().get_shown());
+        assert_eq!(
+            ui.get_status_text(),
+            "That show is no longer in the catalogue."
+        );
+    }
 
     #[test]
     fn an_interrupted_show_match_releases_only_its_own_unfinished_requests() {

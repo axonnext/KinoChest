@@ -89,7 +89,14 @@ component SeriesPanel inherits Card {
     private property <bool> compact: root.upper-height < 296px;
     private property <length> body-y: root.compact ? 70px : 82px;
     private property <length> body-height: root.upper-height - root.body-y;
-    private property <length> rail-top: min(228px, root.upper-height - (root.has-plot ? 156px : 116px));
+    // The genre chooser and the buttons below it. Where they do not fit under a full poster, they
+    // are lower and closer together, as on an info page, before the poster gets smaller.
+    private property <int> rail-rows: root.has-plot ? 4 : 3;
+    private property <bool> rail-tight: root.upper-height < 264px + root.rail-rows * 40px;
+    private property <length> action-height: root.rail-tight ? 28px : 32px;
+    private property <length> step: root.action-height + (root.rail-tight ? 4px : 8px);
+    private property <length> rail-top: min(228px,
+        root.upper-height - root.rail-rows * root.step - (root.rail-tight ? 34px : 36px));
     private property <bool> plot-open: false;
     private property <string> series-key: root.state.cover-key;
     changed series-key => { root.plot-open = false; }
@@ -148,7 +155,7 @@ component SeriesPanel inherits Card {
         x: 16px;
         y: root.rail-top;
         width: 204px;
-        height: 32px;
+        height: root.action-height;
         layer: root.layer;
         model: root.state.shelf-options;
         current-index: root.state.shelf-index;
@@ -157,9 +164,9 @@ component SeriesPanel inherits Card {
     Button {
         layer: root.layer;
         x: 16px;
-        y: root.rail-top + 40px;
+        y: root.rail-top + root.step;
         width: 204px;
-        height: 32px;
+        height: root.action-height;
         text: root.state.link-label;
         enabled: root.state.imdb-url != "";
         clicked => { ItemActions.open-link(root.state.imdb-url); }
@@ -167,11 +174,21 @@ component SeriesPanel inherits Card {
     if root.has-plot: Button {
         layer: root.layer;
         x: 16px;
-        y: root.rail-top + 80px;
+        y: root.rail-top + 2 * root.step;
         width: 204px;
-        height: 32px;
+        height: root.action-height;
         text: root.plot-open ? "Show Episodes" : "Plot";
         clicked => { root.plot-open = !root.plot-open; }
+    }
+    // Corrects what this page says about the show. Fix in a row is for that file.
+    Button {
+        layer: root.layer;
+        x: 16px;
+        y: root.rail-top + (root.rail-rows - 1) * root.step;
+        width: 204px;
+        height: root.action-height;
+        text: "Fix Series Match…";
+        clicked => { ItemActions.menu-chosen(root.state.cover-key, "fix"); }
     }
     TechnicalCard {
         x: 16px;

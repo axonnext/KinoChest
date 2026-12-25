@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[![version 1.1.1](https://img.shields.io/badge/version-1.1.1-4c6ef5)](CHANGELOG.md)
+[![version 1.1.2](https://img.shields.io/badge/version-1.1.2-4c6ef5)](CHANGELOG.md)
 [![Windows 10 and 11 x64](https://img.shields.io/badge/Windows-10%20%26%2011%20x64-3776ab)](docs/WINDOWS-VERIFICATION.md)
 [![Rust 1.96 or newer](https://img.shields.io/badge/Rust-1.96%2B-dea584)](#build-from-source)
 [![serde_axon 1.2.0](https://img.shields.io/badge/serde__axon-1.2.0-dea584)](https://crates.io/crates/serde_axon/1.2.0)
@@ -70,7 +70,7 @@ Suppose you’re three episodes into a series and haven’t opened it for a mont
 
 ## Install on Windows
 
-Look for `KinoChest-1.1.1-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/KinoChest/releases). If a release has yet to be published, signed-in testers can download `kinochest-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/KinoChest/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
+Look for `KinoChest-1.1.2-Windows-x64-Setup.exe` under **Assets** on the [Releases page](https://github.com/axonnext/KinoChest/releases). If a release has yet to be published, signed-in testers can download `kinochest-windows-x64-setup` under **Artifacts** on a successful [Windows workflow run](https://github.com/axonnext/KinoChest/actions/workflows/windows.yml). Extract the workflow download and run the setup executable inside. Ordinary workflow builds are unsigned.
 
 Sign in to the Windows account that will use KinoChest, run Setup and approve the administrator prompt. Setup checks the computer and installs KinoChest, its offline Help and its uninstaller in `%ProgramFiles%\KinoChest`. It creates a desktop shortcut and a **KinoChest** folder on the Start menu with **KinoChest**, **Uninstall KinoChest** and **Help**. Select **Open KinoChest** on the last page to start the app straight away. The box starts unchecked.
 
@@ -138,7 +138,7 @@ $compiler = ./.github/workflows/prepare-nsis.ps1
 
 If NSIS 3.12 or later is already on your PATH with the amd64 Unicode stubs and plug-ins, run `./installer/build.ps1` directly.
 
-The setup executable is written to `target\installer\KinoChest-1.1.1-Windows-x64-Setup.exe`.
+The setup executable is written to `target\installer\KinoChest-1.1.2-Windows-x64-Setup.exe`.
 
 ## Guides and contributions
 

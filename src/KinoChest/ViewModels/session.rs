@@ -8,7 +8,7 @@ use slint::platform::software_renderer::MinimalSoftwareWindow;
 pub(super) struct Session {
     pub(super) ui: MainWindow,
     root: PathBuf,
-    _window: Rc<MinimalSoftwareWindow>,
+    window: Rc<MinimalSoftwareWindow>,
 }
 
 impl Session {
@@ -39,11 +39,39 @@ impl Session {
         state.scan.watch_generation = Some(state.catalog_generation);
         show_models(&ui, &state);
         APP.with(|cell| assert!(cell.set(Rc::new(RefCell::new(state))).is_ok()));
-        Self {
-            ui,
-            root,
-            _window: window,
+        Self { ui, root, window }
+    }
+
+    /// Shows the window in this size.
+    pub(super) fn show(&self, width: u32, height: u32) {
+        self.ui.show().unwrap();
+        self.window
+            .set_size(slint::PhysicalSize::new(width, height));
+        self.draw();
+    }
+
+    pub(super) fn draw(&self) {
+        slint::platform::update_timers_and_animations();
+        self.window.request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            let size = self.ui.window().size();
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+            renderer.render(&mut pixels, size.width as usize);
+        });
+    }
+
+    pub(super) fn click(&self, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.ui.window().dispatch_event(event);
         }
+        self.draw();
     }
 }
 

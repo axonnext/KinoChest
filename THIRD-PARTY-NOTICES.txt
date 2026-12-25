@@ -1,4 +1,4 @@
-KinoChest 1.1.1
+KinoChest 1.1.2
 Third-party notices
 
 KinoChest is licensed under the GNU General Public License, version 3 only.

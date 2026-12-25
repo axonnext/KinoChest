@@ -1,4 +1,4 @@
-# KinoChest 1.1.1 on Windows
+# KinoChest 1.1.2 on Windows
 
 [Project overview](../README.md) · [Setup guide](../installer/README.md) · [Uninstaller](../uninstaller/README.md) · [Build and signing notes](../packaging/SIGNING.md)
 

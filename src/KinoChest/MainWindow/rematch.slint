@@ -39,7 +39,7 @@ export global RematchData {
         return "Search by title, or paste an IMDb ID or URL in the box under the search (e.g. tt0133093).";
     }
 
-    // Fix Match for every episode of a show, from its context menu.
+    // Fix Match for a whole show, from its page or its context menu.
     public function show-hint() -> string {
         let service = SettingsData.tvdb-key != "" ? "TVDb" : (SettingsData.tmdb-token != "" ? "TMDB" : "OMDb");
         return "Search " + service + " by show title or paste the show’s address or ID below. This applies to the entire series. KinoChest keeps your corrected episode numbers and reads the others from the filenames.";

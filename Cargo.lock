@@ -2677,7 +2677,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kinochest"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "embed-resource",
  "flate2",

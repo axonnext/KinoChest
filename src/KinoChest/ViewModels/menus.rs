@@ -265,9 +265,11 @@ fn series_menu_chosen(ui: &MainWindow, key: &str, group: &str, action: &str) {
         }
         "fix" => {
             let subject = rematch::show_subject(&app().borrow().catalog, group);
-            if let Some(subject) = subject {
-                ui.global::<RematchData>()
-                    .invoke_open_show(key.into(), subject.into());
+            match subject {
+                Some(subject) => ui
+                    .global::<RematchData>()
+                    .invoke_open_show(key.into(), subject.into()),
+                None => set_status(ui, "That show is no longer in the catalogue."),
             }
         }
         _ => {}

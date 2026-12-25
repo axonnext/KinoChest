@@ -4131,3 +4131,35 @@ fn linked_refresh_placeholder_series_restores_verified_links() {
         assert_eq!(fresh.details().imdb_rating, "7.4");
     }
 }
+
+#[test]
+fn a_show_chosen_by_hand_drops_the_imdb_title_it_does_not_confirm() {
+    for tvdb in [true, false] {
+        let mut live = native_episode_row("tt1000001", "456", tvdb);
+        assert!(live.set_episode_imdb_id("tt1000002"));
+        live.set_title_imdb_rating("7.4");
+        live.set_series_imdb_rating("9.1");
+        live.set_imdb_rated_unix_secs(55);
+        live.set_shelf_genre("Mystery".into());
+        live.set_watched(true);
+        live.set_added_unix_secs(77);
+        for (series, kept) in [("tt1000001", true), ("", false), ("tt1000003", false)] {
+            let mut fresh = native_episode_row(series, "456", tvdb);
+            keep_show_choices(&mut fresh, &live);
+            assert_eq!(fresh.series_imdb_id(), series);
+            assert_eq!(fresh.title_imdb_id() == "tt1000002", kept, "{series}");
+            assert_eq!(fresh.series_imdb_rating(), if kept { "9.1" } else { "" });
+            assert_eq!(fresh.details().imdb_rating, if kept { "7.4" } else { "" });
+            // The show is the same by the ID of the service that knows it, unless IMDb disagrees.
+            let same = series != "tt1000003";
+            assert_eq!(fresh.shelf_genre(), if same { "Mystery" } else { "" });
+            assert!(fresh.is_watched() && fresh.added_unix_secs() == 77);
+        }
+        // Without an IMDb title in the old match, its other details still fill what is missing.
+        let mut unlinked = native_episode_row("", "456", tvdb);
+        unlinked.set_title_imdb_rating("6.6");
+        let mut fresh = native_episode_row("tt1000001", "456", tvdb);
+        keep_show_choices(&mut fresh, &unlinked);
+        assert_eq!(fresh.details().imdb_rating, "6.6");
+    }
+}

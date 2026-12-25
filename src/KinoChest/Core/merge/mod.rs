@@ -17,12 +17,12 @@ use episodes::{
     contradicts_saved_order, episode_cycles, episode_for_file, filename_show_agrees,
     interior_word_variant, reconcile_episode_order,
 };
-pub(crate) use keep::keep_live_choices;
 use keep::{
     keep_choices, keep_episode_on_series_reply, same_native_episode, set_title_lookup_time,
 };
 #[cfg(test)]
 use keep::{keep_known_year, same_identity};
+pub(crate) use keep::{keep_live_choices, keep_show_choices};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 // Resolve returning provider-order cycles before merging live choices.

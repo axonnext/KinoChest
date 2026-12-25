@@ -16,7 +16,8 @@ export global ItemActions {
     callback toggle-watched(string);
     // A choice in a context menu (right click) on a cover, a row in the list, or an episode in
     // the series panel: the item's key (a record key, or a cover key) and the action (play, info,
-    // episodes, link, reveal, watched, fix, delete; see `ItemMenu`).
+    // episodes, link, reveal, watched, fix, delete; see `ItemMenu`). Fix Series Match… on a
+    // show's page is the menu's fix for its cover.
     callback menu-chosen(string, string);
 }
 

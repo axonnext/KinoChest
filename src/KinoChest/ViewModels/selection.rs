@@ -8,7 +8,7 @@ use crate::Core::{
 };
 use crate::MainWindow::bindings::SeriesPanelState;
 use slint::ComponentHandle;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// The videos whose files are not in their places (see [`AppState::missing_videos`]).
 type MissingVideos = BTreeMap<String, AxonCatalogRecord>;
@@ -405,6 +405,21 @@ impl ViewSelection {
         }
         self.episode_position = record.episode_numbers();
         self.direct_row = SelectedVideo::capture(catalog, key);
+    }
+
+    /// The page of a show that was corrected as a whole goes on with the show chosen. A file that
+    /// could not be looked up still belongs to the old one and does not hold the page back.
+    pub(super) fn follow_corrected(&mut self, corrected: &HashSet<String>) {
+        let shows = std::iter::once(&mut self.selected).chain(&mut self.separate_panel);
+        for show in shows.filter(|show| show.series) {
+            if show
+                .videos
+                .iter()
+                .any(|video| corrected.contains(&video.key))
+            {
+                show.videos.retain(|video| corrected.contains(&video.key));
+            }
+        }
     }
 
     /// After restore has verified the open file and its cover, follow a

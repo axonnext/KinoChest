@@ -658,6 +658,24 @@ pub fn keep_live_choices(fresh: &mut AxonCatalogRecord, current: &AxonCatalogRec
     keep_choices(fresh, current, false, 0);
 }
 
+/// Fix Match for a whole show: its page is to say what the show chosen says. An IMDb title that the
+/// show chosen does not confirm goes with the rest of the old match. What the user set stays.
+pub fn keep_show_choices(fresh: &mut AxonCatalogRecord, current: &AxonCatalogRecord) {
+    let old = series_identity(current);
+    if old == Some(None) || old == series_identity(fresh) {
+        keep_live_choices(fresh, current);
+        return;
+    }
+    let genre = if same_shelf(fresh, current) {
+        current.shelf_genre()
+    } else {
+        ""
+    };
+    fresh.set_shelf_genre(genre.to_owned());
+    fresh.set_watched(current.is_watched());
+    fresh.set_added_unix_secs(current.added_unix_secs());
+}
+
 // Only the title search finished. The episode ID and rating checks retain
 // their own timestamps, including when we schedule a retry with zero.
 pub(super) fn set_title_lookup_time(record: &mut AxonCatalogRecord, time: u64) {

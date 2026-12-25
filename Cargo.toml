@@ -1,6 +1,6 @@
 [package]
 name = "kinochest"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.96"
 description = "KinoChest: a native desktop catalogue of local video files, built with Rust, Slint, and AXON Next (.axn2)"

@@ -118,6 +118,21 @@ impl FixMatchServices {
         }
     }
 
+    /// The services of a test, by the keys they were given.
+    #[cfg(test)]
+    pub(crate) fn with_clients(
+        omdb: impl Fn() -> OmdbClient,
+        tvdb: tvdb::TvdbClient,
+        tmdb: TmdbClient,
+    ) -> Self {
+        Self {
+            has_tmdb: tmdb.has_token(),
+            has_omdb: omdb().has_api_key(),
+            omdb: omdb(),
+            lookup: Lookup::with_clients(omdb(), tvdb, tmdb),
+        }
+    }
+
     pub(crate) fn series_choice(&mut self, choice: Chosen) -> Result<Chosen, String> {
         let Chosen::Imdb(raw) = choice else {
             return Ok(choice);
