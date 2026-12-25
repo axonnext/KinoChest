@@ -22,6 +22,7 @@ Remove account names, private paths and viewing history from screenshots and log
 | TMDB, TVDb and OMDb lookups | [Lookup](src/KinoChest/Core/lookup.rs), [TMDB](src/KinoChest/Core/tmdb.rs), [TVDb](src/KinoChest/Core/tvdb.rs), [OMDb](src/KinoChest/Core/omdb/mod.rs) |
 | IMDb lists and ratings | [IMDb data](src/KinoChest/Core/imdb_data/mod.rs) |
 | Shelves, search and sorting | [Shelf](src/KinoChest/Core/shelf/mod.rs) |
+| Play, folders and web pages | [Playback](src/KinoChest/Core/playback.rs), [what Windows opens](src/KinoChest/Core/shell.rs) |
 | Catalogues | [Catalogue](src/KinoChest/Core/catalogue/mod.rs), [export and import](src/KinoChest/Core/exchange.rs) |
 | Settings and keys | [Settings documents](src/KinoChest/Core/axon_store/mod.rs) |
 | Deleting files | [Deletion](src/KinoChest/Core/deletion/mod.rs) |
@@ -32,7 +33,7 @@ Remove account names, private paths and viewing history from screenshots and log
 | Setup and the uninstaller | [Setup](installer/README.md), [uninstaller](uninstaller/README.md) |
 | Libraries | [Cargo.toml](Cargo.toml), [what each one is for](DEPENDENCIES.md) |
 
-The [application guide](REFERENCE.md#architecture) describes the files in each folder. Keep Slint components and screen state out of `Core/`. A new screen can use the shared controls in `Controls/` and keep its Rust event handlers in `ViewModels/`. Slow work belongs in the core, on its background queues, so the window stays responsive.
+The [application guide](REFERENCE.md#architecture) describes the files in each folder. Add a new source file to its list. `cargo test` compares the list with the folder. Keep Slint components and screen state out of `Core/`. A new screen can use the shared controls in `Controls/` and keep its Rust event handlers in `ViewModels/`. Slow work belongs in the core, on its background queues, so the window stays responsive.
 
 ## Test a change
 
@@ -52,7 +53,7 @@ cargo test --locked --manifest-path uninstaller/engine/Cargo.toml
 ./tests/check-release-inputs.ps1
 ```
 
-If you change a dependency, run `./.github/workflows/check-duplicates.ps1` and update [DEPENDENCIES.md](DEPENDENCIES.md).
+If you change a dependency, run `./.github/workflows/check-duplicates.ps1` and update [DEPENDENCIES.md](DEPENDENCIES.md) and [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 For interface changes, check the dark and light appearance, both cover sizes and a small window, and try the change with the keyboard as well as the mouse. Use invented titles in screenshots. Update the [offline guide](KCW_Help.html) when a label or a step changes. `cargo test` checks its links and pictures.
 

@@ -1,4 +1,4 @@
-# KinoChest 1.0.0 on Windows
+# KinoChest 1.1.1 on Windows
 
 [Project overview](../README.md) · [Setup guide](../installer/README.md) · [Uninstaller](../uninstaller/README.md) · [Build and signing notes](../packaging/SIGNING.md)
 
@@ -44,11 +44,11 @@ The Windows workflow also installs, checks, repairs and uninstalls KinoChest wit
 
 1. **Add a library.** Choose **Library → Add Library…** and select a folder with movies, two seasons of a show, a sample and a file that is not a video. Compare the counts and the total size in the **Scan** window with the folder before you choose **Scan**.
 2. **Keys.** Enter a key on the **Keys** tab of **Settings** and save it. Check that the library is looked up straight away. Enter a wrong key and confirm that the message names the service and never shows the key.
-3. **Play.** Play a movie and an episode. Confirm that each opens in the default player for its kind of file and is marked as watched. Rename a file in File Explorer and try to play it from an open page. The page has to follow the file or say that it is missing.
-4. **Moves and renames.** Rename a watched movie and move a whole show to another folder while KinoChest is open. Read **Check library drive**, choose **Continue** and confirm that matches, ratings and watched marks came along. Repeat with KinoChest closed.
+3. **Play.** Play a movie and an episode. Confirm that each opens in the default player for its kind of file and is marked as watched. Play a video whose kind of file has no program in Windows. Windows has to ask which one to use. Close its window without choosing. KinoChest has to say so and leave the mark alone. Choose **Reveal in Folder** and check that File Explorer opens the video’s folder. Rename a file in File Explorer and try to play it from an open page. The page has to follow the file or say that it is missing.
+4. **Moves and renames.** Rename a watched movie and move a whole show to another folder while KinoChest is open. Read **Check library drive**, choose **Continue** and confirm that matches, ratings and watched marks came along. Repeat with KinoChest closed, and with a library on a USB stick formatted as exFAT or FAT32.
 5. **Disconnected drive.** Disconnect a USB drive or network share that holds a library. Confirm that KinoChest keeps the catalogue. Reconnect it and check that the titles return.
-6. **Delete.** Delete a movie that has a folder of its own, a movie in a shared folder and a whole show. Compare the question with what arrives in the Recycle Bin. Restore the files and rescan.
-7. **Export and import.** Export a catalogue, change a few watched marks and import the export. Check the report of matched and skipped videos.
+6. **Delete.** Delete a movie that has a folder of its own, a movie in a shared folder and a whole show. Compare the question, including the number of other files in the folder, with what arrives in the Recycle Bin. Restore the files and rescan. Delete a video on a network share. The question has to say that Windows normally has no Recycle Bin there, and a file that Windows does not recycle has to stay.
+7. **Export and import.** Export a catalogue to a local drive, to a network share and to a USB stick. Each has to finish without a warning. Change a few watched marks and import an export. Check the report of matched and skipped videos.
 
 ## Check the window and Help
 

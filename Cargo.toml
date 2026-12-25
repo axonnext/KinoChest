@@ -1,6 +1,6 @@
 [package]
 name = "kinochest"
-version = "1.0.0"
+version = "1.1.1"
 edition = "2024"
 rust-version = "1.96"
 description = "KinoChest: a native desktop catalogue of local video files, built with Rust, Slint, and AXON Next (.axn2)"
@@ -24,7 +24,6 @@ rayon-core = "1.13.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls-no-alpn", "charset", "http2", "system-proxy"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_axon = "=1.2.0"
-open = "5.3"
 regex = "1.11"
 # Canonically equivalent titles share a search key while the original spelling is kept.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
@@ -37,9 +36,8 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # this also builds on for testing, the freedesktop Trash; jiff only dates trashed items, which
 # KinoChest never lists.
 trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
-# FSEvents needs both Apple framework bindings. notify enables them only on macOS.
 # Windows and Linux retain their native ReadDirectoryChangesW and inotify backends.
-notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9.0", default-features = false }
 # Unpacks IMDb's ratings and episode files (gzip) as they download, for IMDb's own ratings
 # (flate2, MIT OR Apache-2.0, on its default pure-Rust miniz_oxide back end; already in the tree
 # through Slint's image decoding).
@@ -48,6 +46,11 @@ flate2 = "1.1"
 [target.'cfg(unix)'.dependencies]
 # Avoid waiting on a pipe if a catalogue or video is replaced during import.
 libc = "0.2"
+
+[target.'cfg(not(windows))'.dependencies]
+# Play, links and Help on the systems this also builds on for testing. On Windows `shell.rs` asks
+# Windows itself.
+open = "5.3"
 
 [dev-dependencies]
 # Check the lockfile, the content identifiers of AXON files and the lists of Setup in cargo test.

@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Name Your Files · KinoChest Help · Windows 1.0.0</title>
+<title>Name Your Files · KinoChest Help · Windows 1.1.1</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="guide.css">
 <script defer src="guide.js"></script>
@@ -47,6 +47,7 @@
 <p>KinoChest reads a video's file name, and the names of the folders it is in, to work out what to look up. It reads release names as they come (<code>The.Matrix.1999.1080p.BluRay.x264.mkv</code>), so most files need no renaming. These names work well:</p><table>
   <thead><tr><th>What it is</th><th>Example</th></tr>
   </thead><tr><td>A movie</td><td><code>The Matrix (1999).mkv</code><br><code>The.Matrix.1999.1080p.BluRay.x264.mkv</code></td></tr>
+  <tr><td>A movie in a folder of its own</td><td><code>The Thing (2011)\The Thing.mkv</code> takes its year from the folder. A year in the filename comes first.</td></tr>
   <tr><td>A movie with a number in its title</td><td><code>Blade.Runner.2049.2017.mkv</code> (the 2017 film <i>Blade Runner 2049</i>)</td></tr>
   <tr><td>A movie numbered in its series</td><td><code>StarWars.1.mkv</code><br><code>StarWars.Part1.mkv</code><br><code>Pirates of the Caribbean 1.mkv</code></td></tr>
   <tr><td>An episode</td><td><code>Breaking.Bad.S05E14.Ozymandias.mkv</code><br><code>Breaking Bad - S05E14 - Ozymandias [1080p].mkv</code><br><code>Breaking Bad 5x14.mkv</code><br><code>Breaking Bad Season 05 Episode 14.mkv</code></td></tr>
@@ -59,17 +60,22 @@
   <tr><td>Episode number without a season</td><td><code>Meadow (1995)\Episode 5 - The River.mkv</code> keeps the episode title “The River” and leaves the season unspecified. You can add <code>Season 2</code> as a folder if you know the season.</td></tr>
   <tr><td>Several seasons in one folder</td><td><code>Harbour\Harbour.S01E01.mkv</code><br><code>Harbour\Harbour.S02E01.mkv</code></td></tr>
   <tr><td>Only one filename includes the start year</td><td><code>Meadow\Meadow.2019.S01E01.mkv</code><br><code>Meadow\Meadow.S02E01.mkv</code><br><code>Meadow\Meadow.3x01.Return.mkv</code></td></tr>
-  <tr><td>Episodes in season folders</td><td><code>Breaking Bad\Season 05\14 - Ozymandias.mkv</code></td></tr>
+  <tr><td>Episodes in season folders</td><td><code>Breaking Bad\Season 05\14 - Ozymandias.mkv</code><br>The folder’s name can say more than the season: <code>Season 05 (1080p)</code>, <code>Season 05 (2012)</code>, <code>Breaking.Bad.S05.1080p.BluRay</code>.</td></tr>
+  <tr><td>The season repeated in the number</td><td><code>Meadow (1995)\Season 2\205 - New Snow.mkv</code> is season 2, episode 5. In a season that counts past a hundred, with files such as <code>199</code> or <code>301</code> in the same folder, it is episode 205.</td></tr>
+  <tr><td>Two episodes in one file</td><td><code>Meadow.S02E05E06.mkv</code> and <code>Season 2\05+06 - Two Parts.mkv</code> are listed as the first of the two.</td></tr>
   <tr><td>Season 2, episode 5</td><td><code>S2E5</code>, <code>S02E5</code>, <code>S2E05</code> or <code>S02E05</code><br><code>2x5</code>, <code>02x5</code>, <code>2x05</code> or <code>02x05</code><br>For example, <code>Meadow.02x05.A.New.Day.mkv</code> and <code>Meadow.S2E5.A.New.Day.mkv</code> both give the episode title “A New Day”.</td></tr>
   <tr><td>A number in the show’s name</td><td><code>Babylon.5.2x5.mkv</code> and <code>Babylon.5.02x05.mkv</code> both mean season 2, episode 5 of <i>Babylon 5</i>. In a <code>Babylon 5</code> folder, <code>Babylon.5.1x6.mkv</code> means season 1, episode 6. In a mixed folder, use <code>Babylon.5.S01E06.mkv</code> to avoid confusion with 5.1 audio.</td></tr>
   <tr><td>A title after a separated code</td><td><code>Meadow.S02.E05.A.New.Day.mkv</code><br><code>Meadow - S2 E5 - A New Day.mkv</code><br><code>Meadow - Season 2 Episode 5 - A New Day.mkv</code></td></tr>
   <tr><td>Written season and episode numbers</td><td><code>Meadow - Season 2 Episode 05.mkv</code><br><code>Meadow - Season 2 - 05.mkv</code></td></tr>
   <tr><td>Specials (season 0)</td><td><code>Doctor Who\Specials\…</code></td></tr>
-  <tr><td>Episodes numbered without a season</td><td><code>Show Name (1988) Episode 1.mkv</code>, or <code>Episode 3.mkv</code> in the show's folder</td></tr>
+  <tr><td>Episodes numbered without a season</td><td><code>Show Name (1988) Episode 1.mkv</code>, or <code>Episode 3.mkv</code> in the show's folder<br><code>Meadow - 05 - The River.mkv</code><br><code>[Group] Meadow - 05 (1080p).mkv</code><br><code>Meadow E05.mkv</code></td></tr>
+  <tr><td>An episode of a daily show</td><td><code>The.Daily.Show.2024.03.15.Guest.mkv</code><br><code>The Daily Show\Season 29\2024-03-15 - Guest.mkv</code><br>KinoChest looks up the season and number by the day the episode aired. Until a service lists that day, the day takes the place of the number.</td></tr>
 </table><ul>
   <li>Give movies their year: it tells a film from its remake.</li>
   <li>Season folders are optional. You can keep all of a show’s seasons together in its main folder. Include the season and episode in each numbered filename so KinoChest can group the episodes by season. A year in the show’s folder name helps distinguish remakes.</li>
-  <li>In the example above, <code>Meadow</code> is the show folder. All three filenames start with the show’s name. Only the first includes 2019, so the three seasons appear under one cover. If you finish Season 1, <b>Continue Watching</b> offers the first episode of Season 2.</li>
+  <li>A name that starts with its number, such as <code>05 - The River.mkv</code>, is an episode in a season folder, or in the folder of one show with its year, such as <code>Meadow (2019)</code>. In any other folder the numbers can put movies in order, so KinoChest takes the file for a movie.</li>
+  <li>Outside a season folder, write a number below ten with a zero and put something after it: <code>Meadow - 05 - The River.mkv</code>. <code>Meadow - 5 - The River.mkv</code> and <code>Meadow - 05.mkv</code> are read as movies numbered in their series.</li>
+  <li>In the table, <code>Meadow</code> is the folder of a show whose first filename includes the start year. All three filenames start with the show’s name. Only the first includes 2019, so the three seasons appear under one cover. If you finish Season 1, <b>Continue Watching</b> offers the first episode of Season 2.</li>
   <li>In <code>Meadow (2019)</code>, <code>S01E01.mkv</code> and <code>Meadow.S02E01.mkv</code> appear under one cover. A year beside the show name in the filename takes precedence. In <code>Meadow.S02E01.New.Snow.(1984).mkv</code>, the year belongs to the episode title, so the show keeps 2019. If you add the show folder itself as a library and use filenames such as <code>S01E01.mkv</code>, include the year in parentheses or square brackets after the show’s name. In a general library folder, include the show’s name in each filename.</li>
   <li>To put a series of movies in an order of your own, such as its story's, keep its files in one folder under one name, and end each name with its place, after a dot, a space, an underscore, or a dash: <code>StarWars.1.mkv</code>, <code>StarWars.2.mkv</code>, and so on, <code>StarWars.Part1.mkv</code>, or <code>Pirates of the Caribbean 1.mkv</code>. Up to three digits, so a year at the end of a name is never taken for a number. The movies are then a series without TMDB. A movie KinoChest has identified keeps its match when you rename it this way (see <a href="browsing.html#sorting">Sorting</a>).</li>
   <li>For a file KinoChest still gets wrong, use <a href="fix-match.html">Fix Match</a>.</li>
@@ -80,4 +86,4 @@
 <figure id="pic-absolute-numbering"><details><summary><span class="zoom"><span class="small">Enlarge</span><span class="large">Reduce</span> <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5M5 8h6"/><path class="small" d="M8 5v6"/></svg></span><span class="view"><img width="1152" height="768" src="pic-absolute-numbering.png" alt="The episode list shows sequential episode numbers without season numbers."></span></summary><span class="expanded">Select the image again to reduce it.</span></details><figcaption><b>Episodes</b> The filenames below the episode titles use a single running number. These files have no season number.</figcaption></figure>
 </section>
 <div class="pager"><a rel="prev" href="settings.html">← Settings</a><a href="../KCW_Help.html">Help Home</a><a rel="next" href="files.html">KinoChest Files →</a></div>
-<footer><span>KinoChest &nbsp; · &nbsp; 1.0.0 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>
+<footer><span>KinoChest &nbsp; · &nbsp; 1.1.1 &nbsp; · &nbsp; Offline User Guide</span><a href="#top">Back to Top ↑</a></footer></main></div></body></html>

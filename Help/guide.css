@@ -80,7 +80,7 @@ details[open] .view img{width:100%;min-width:70rem}
 .row:has(details[open]) .copy{max-width:78ch}
 .expanded{display:block;color:var(--muted);font-size:.81rem;padding:0 .85rem .55rem}
 figcaption{font-size:.878rem;line-height:1.52;margin-top:.68rem;color:var(--muted);display:flex;align-items:baseline;gap:.58rem}
-figcaption b{color:var(--teal);font-size:.78rem;font-variant-numeric:tabular-nums;letter-spacing:.025em}
+figcaption>b{flex:none;max-width:50%;color:var(--teal);font-size:.78rem;font-variant-numeric:tabular-nums;letter-spacing:.025em}
 aside{margin:1.7rem 0;border-radius:0 .56rem .56rem 0;padding:1.05rem 1.3rem;border-left:.25rem solid #16897d;background:var(--mist)}
 .warning{color:#694514;background:#fff6df;border-left-color:#c68220}
 .warning strong{color:#5c3910}
