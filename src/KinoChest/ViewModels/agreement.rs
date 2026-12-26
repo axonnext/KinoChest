@@ -66,8 +66,8 @@ fn shelf_list_info_and_episode_views_agree_on_the_title_and_year() {
         assert_eq!(list.rows[list.index[key]].tooltip.as_str(), title.as_str());
         let info = build_details_state(&library, key, false, None).unwrap();
         if info.is_episode {
-            assert_eq!(info.tooltip.as_str(), "North Shore (2019)");
-            assert_eq!(info.show_tooltip.as_str(), title.as_str());
+            assert_eq!(info.headline.as_str(), "North Shore");
+            assert_eq!(info.show_line.as_str(), "Show (S01E02, 2019)");
         } else {
             assert_eq!(info.tooltip.as_str(), title.as_str());
         }
@@ -75,14 +75,12 @@ fn shelf_list_info_and_episode_views_agree_on_the_title_and_year() {
     let panel = build_series_panel(&library, "id:tt1000001", "Season 1", |_| None).unwrap();
     assert_eq!(panel.state.tooltip.as_str(), "Show (2019)");
     let missing = build_catalog_view(&library, "", &Scope::MissingRatings, SortMode::TitleAsc);
-    assert_eq!(
-        panel.rows[panel.index["s1e2.mkv"]].tooltip.as_str(),
-        "North Shore (2019)"
-    );
-    assert_eq!(
-        missing.rows[missing.index["s1e2.mkv"]].tooltip.as_str(),
-        "North Shore (2019)"
-    );
+    for row in [
+        &panel.rows[panel.index["s1e2.mkv"]],
+        &missing.rows[missing.index["s1e2.mkv"]],
+    ] {
+        assert_eq!(row.episode_label.as_str(), "North Shore");
+    }
 }
 
 #[test]
@@ -662,23 +660,12 @@ fn missing_episode_titles_use_the_same_position_in_info_and_the_panel() {
         assert_eq!(state.show_line.as_str(), "");
         let panel = build_series_panel(&catalog, "id:tt1000001", "", |_| None).unwrap();
         assert_eq!(panel.rows[0].title.as_str(), "S02E05");
-        assert_eq!(panel.rows[0].tooltip.as_str(), "Show (2020)");
-        assert_eq!(state.tooltip, panel.rows[0].tooltip);
     }
 }
 
 #[test]
-fn episode_tooltips_hide_generated_positions_but_keep_numeric_titles() {
-    for (name, expected) in [
-        ("Episode #2.5", "Show (2020)"),
-        ("Episode 5", "Show (2020)"),
-        ("S2E5", "Show (2020)"),
-        ("02x05", "Show (2020)"),
-        ("S02E05.mkv", "Show (2020)"),
-        ("Chapter 5", "Chapter 5 (2020)"),
-        ("24", "24 (2020)"),
-        ("9-1-1", "9-1-1 (2020)"),
-    ] {
+fn episodes_have_no_tooltip_and_their_show_keeps_its_own() {
+    for name in ["North Shore", "Episode #2.5", "S02E05.mkv", "24"] {
         let mut record = episode("tt1000001", "2020", 2, 5);
         if let AxonCatalogRecord::TvSeriesEpisode { episode_name, .. } = &mut record {
             *episode_name = name.into();
@@ -687,13 +674,21 @@ fn episode_tooltips_hide_generated_positions_but_keep_numeric_titles() {
         let info = build_details_state(&catalog, "a.mkv", false, None).unwrap();
         let panel = build_series_panel(&catalog, "id:tt1000001", "", |_| None).unwrap();
         let missing = build_catalog_view(&catalog, "", &Scope::MissingRatings, SortMode::TitleAsc);
-        assert_eq!(info.tooltip.as_str(), expected, "{name}");
-        assert_eq!(panel.rows[0].tooltip.as_str(), expected, "{name}");
-        assert_eq!(
-            missing.rows[missing.index["a.mkv"]].tooltip.as_str(),
-            expected,
-            "{name}"
-        );
+        assert!(info.is_episode, "{name}");
+        for tooltip in [
+            &info.tooltip,
+            &panel.rows[0].tooltip,
+            &missing.rows[missing.index["a.mkv"]].tooltip,
+        ] {
+            assert_eq!(tooltip.as_str(), "", "{name}");
+        }
+        let list = build_catalog_view(&catalog, "", &Scope::Everything, SortMode::TitleAsc);
+        for tooltip in [
+            &panel.state.tooltip,
+            &list.rows[list.index["a.mkv"]].tooltip,
+        ] {
+            assert_eq!(tooltip.as_str(), "Show (2020)", "{name}");
+        }
     }
 }
 
@@ -1229,8 +1224,8 @@ fn a_newer_trailer_cannot_rename_or_redate_the_show_in_another_view() {
     assert_eq!(panel.state.title.as_str(), "Show");
     assert!(panel.state.subtitle.starts_with("2019 - 2021"));
     let details = build_details_state(&library, file, false, None).unwrap();
-    assert_eq!(details.show_tooltip, panel.state.tooltip);
-    assert!(details.show_tooltip.contains("2019"));
+    assert_eq!(panel.state.tooltip.as_str(), "Show (2019)");
+    assert!(details.show_line.contains("2019"), "{}", details.show_line);
     assert_eq!(
         shelf::episode_search_matches(&library, group, "Show (2019 - 2021)").count,
         2

@@ -30,6 +30,7 @@ use std::{cell::RefCell, path::Path, rc::Rc};
 
 mod info_focus;
 mod keyboard;
+mod sizes;
 
 /// Where the window shows the control that a screen reader calls `label`. A button is as wide as
 /// its text, so the place of its neighbours depends on the font of the computer.

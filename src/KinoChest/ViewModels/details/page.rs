@@ -4,7 +4,7 @@ use crate::Core::{
     scores, shelf,
 };
 use crate::MainWindow::bindings::DetailsState;
-use crate::ViewModels::tooltips::{episode_tooltip, title_tooltip};
+use crate::ViewModels::tooltips::title_tooltip;
 use slint::{Image, ModelRc, SharedString, VecModel};
 
 pub(crate) fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
@@ -110,18 +110,15 @@ pub(crate) fn details_with_poster(
     // Reuse the shelf chooser's episodes for the show name and most recent series years.
     let group = catalog.series_links.key(record);
     let is_episode = group.is_some();
-    let (title, tooltip, show_tooltip, choices, source) = match (group, record) {
-        (Some(group), AxonCatalogRecord::TvSeriesEpisode { episode_name, .. }) => {
+    let (title, tooltip, choices, source) = match (group, record) {
+        (Some(group), AxonCatalogRecord::TvSeriesEpisode { .. }) => {
             let episodes = shelf::series_episodes(catalog, &group);
             episodes.first()?;
             let (playback, genres) = shelf::SeriesPlayback::with_genres(&episodes, true);
-            let (name, from_file, years) = playback.heading(&episodes);
-            let year = shelf::year_number(years);
-            let show = title_tooltip(name, year, from_file);
+            let (name, _, years) = playback.heading(&episodes);
             (
                 details_headline(record, name, years),
-                episode_tooltip(episode_name, (&show, year)),
-                show,
+                SharedString::default(),
                 genres.info_choices().0,
                 shelf::group_poster_source(&group, episodes.iter().map(|(_, episode)| *episode)),
             )
@@ -140,7 +137,6 @@ pub(crate) fn details_with_poster(
                 record.start_year_num(),
                 scores::missing(title) || title == raw_filename,
             ),
-            SharedString::default(),
             shelf::choices_for_record(catalog, record_key)?,
             (
                 crate::Core::posters::poster_address(record.poster_url()).to_owned(),
@@ -165,7 +161,6 @@ pub(crate) fn details_with_poster(
         manual_match: record.is_manual_match(),
         headline: headline.into(),
         tooltip,
-        show_tooltip,
         show_line: show_line.into(),
         imdb_rating: scores::imdb_label(&details.imdb_rating).into(),
         rotten_tomatoes: if is_episode {

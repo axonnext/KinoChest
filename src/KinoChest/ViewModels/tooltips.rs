@@ -1,4 +1,4 @@
-//! The name and year shown when the pointer rests on a title.
+//! The name and year shown when the pointer rests on the title of a movie or a show.
 use crate::Core::shelf;
 use slint::SharedString;
 
@@ -37,22 +37,6 @@ pub(super) fn tooltip_text(title: &str, year: u32, from_file: bool) -> String {
         }
     }
     name
-}
-
-/// Use the same series year as Episode Info. An unnamed episode inherits
-/// the series tooltip instead of exposing a season code or filename.
-pub(super) fn episode_tooltip(name: &str, show: (&SharedString, u32)) -> SharedString {
-    match crate::Core::models::episode_title(name) {
-        Some(name)
-            if matches!(
-                shelf::TvSearch::new(name),
-                shelf::TvSearch::Text | shelf::TvSearch::NumericTitle
-            ) =>
-        {
-            title_tooltip(name, show.1, false)
-        }
-        _ => show.0.clone(),
-    }
 }
 
 #[cfg(test)]

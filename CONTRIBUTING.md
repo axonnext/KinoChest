@@ -55,7 +55,7 @@ cargo test --locked --manifest-path uninstaller/engine/Cargo.toml
 
 If you change a dependency, run `./.github/workflows/check-duplicates.ps1` and update [DEPENDENCIES.md](DEPENDENCIES.md) and [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
-For interface changes, check the dark and light appearance, both cover sizes and a small window, and try the change with the keyboard as well as the mouse. Use invented titles in screenshots. Update the [offline guide](KCW_Help.html) when a label or a step changes. `cargo test` checks its links and pictures.
+For interface changes, check the dark and light appearance, both sizes and a small window, and try the change with the keyboard as well as the mouse. Use invented titles in screenshots. Update the [offline guide](KCW_Help.html) when a label or a step changes. `cargo test` checks its links and pictures.
 
 Check changes to scanning, moving and deleting with test files on a disposable Windows account. Include a file that is locked, renamed or replaced while a question is open. The [Windows checklist](docs/WINDOWS-VERIFICATION.md) covers Setup, the uninstaller and the installed app.
 

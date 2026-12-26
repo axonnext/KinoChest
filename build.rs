@@ -7,17 +7,19 @@ fn main() {
     slint_build::compile(MAIN_WINDOW)
         .unwrap_or_else(|error| panic!("Failed to compile the Slint UI ({MAIN_WINDOW}): {error}"));
 
-    // The program's icon (assets/kinochest.rc), built into kinochest.exe: the Windows SDK's rc.exe
-    // compiles it for MSVC builds, and MinGW's windres for GNU ones. Both look for the icon in assets.
+    // The program's icon and manifest (assets/kinochest.rc), built into kinochest.exe: the Windows
+    // SDK's rc.exe compiles them for MSVC builds, and MinGW's windres for GNU ones. Both look for
+    // the files in assets.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/kinochest.rc");
         println!("cargo:rerun-if-changed=assets/kinochest.ico");
+        println!("cargo:rerun-if-changed=assets/kinochest.manifest");
         embed_resource::compile(
             "assets/kinochest.rc",
             embed_resource::ParamsIncludeDirs(["assets"]),
         )
         .manifest_required()
-        .expect("Failed to build the program's icon (assets/kinochest.rc) into kinochest.exe");
+        .expect("Failed to build the program's icon and manifest (assets/kinochest.rc) into kinochest.exe");
     }
 }
 

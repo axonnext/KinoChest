@@ -62,6 +62,8 @@ export component FocusBookmark inherits Rectangle {
 }
 
 // A button, framed in the light scheme unless it is an accent button, which its fill shows.
+// In the large rows of the list it is drawn larger (`scale`), and its label with it: the standard
+// widget has one size of text, so the label is then drawn over a button without one.
 export component Button {
     in property <string> text;
     in property <bool> primary;
@@ -72,6 +74,11 @@ export component Button {
     // The label a screen reader reads out, when it is not `text`: a button whose label is drawn
     // over it has none (see `ElidedButton`).
     in property <string> screen-reader-label: root.text;
+    in property <float> scale: 1;
+    // The Fluent style's label colours for the scheme in use (see `Theme`), for a label drawn over it.
+    out property <brush> label-color: !root.interactive ? (root.primary ? Theme.label-disabled-accent : Theme.label-disabled)
+        : root.pressed ? (root.primary ? Theme.label-pressed-accent : Theme.label-pressed)
+        : root.primary ? Palette.accent-foreground : Palette.control-foreground;
     out property <bool> pressed: inner.pressed;
     out property <bool> has-focus: inner.has-focus || default-action.has-focus;
     private property <bool> focus-ring: inner.has-focus && root.interactive;
@@ -84,8 +91,8 @@ export component Button {
 
     // The limits and stretch the standard widget sets on itself, which a widget filling its
     // parent does not pass on to it.
-    min-width: inner.min-width;
-    min-height: inner.min-height;
+    min-width: root.scale == 1 ? inner.min-width : label.preferred-width + 24px * root.scale;
+    min-height: root.scale == 1 ? inner.min-height : 32px * root.scale;
     horizontal-stretch: inner.horizontal-stretch;
     vertical-stretch: inner.vertical-stretch;
     forward-focus: default-action;
@@ -100,7 +107,7 @@ export component Button {
     inner := StdButton {
         width: 100%;
         height: 100%;
-        text: root.text;
+        text: root.scale == 1 ? root.text : "";
         primary: root.primary;
         enabled: root.interactive;
         accessible-label: root.screen-reader-label;
@@ -109,6 +116,17 @@ export component Button {
             bookmark.remember();
             root.clicked();
         }
+    }
+    label := Text {
+        width: 100%;
+        height: 100%;
+        visible: root.scale != 1;
+        text: root.text;
+        color: root.label-color;
+        font-size: 1rem * root.scale;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 
     // A dialog gives its safe action (Abort, Cancel or Close) the keys on
@@ -418,9 +436,7 @@ export component ElidedButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
-        color: !button.interactive ? (root.primary ? Theme.label-disabled-accent : Theme.label-disabled)
-            : button.pressed ? (root.primary ? Theme.label-pressed-accent : Theme.label-pressed)
-            : root.primary ? Palette.accent-foreground : Palette.control-foreground;
+        color: button.label-color;
         accessible-role: none;
     }
 }
@@ -469,20 +485,21 @@ export component ActionFocus inherits FocusScope {
 // no empty gap in the row.
 export component RatingBadge inherits Rectangle {
     in property <string> rating;
+    in property <float> scale: 1;
     background: Theme.bg-badge;
     border-radius: Theme.radius-sm;
-    height: 22px;
+    height: 22px * root.scale;
 
     HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
+        padding-left: 7px * root.scale;
+        padding-right: 7px * root.scale;
         padding-top: 2px;
         padding-bottom: 2px;
         alignment: center;
         Text {
             text: "★ " + root.rating;
             color: Theme.text-gold;
-            font-size: 11px;
+            font-size: 11px * root.scale;
             font-weight: 700;
             vertical-alignment: center;
         }
@@ -492,20 +509,21 @@ export component RatingBadge inherits Rectangle {
 // Other scores beside IMDb's rating, for example "RT 83%" and "MC 73".
 export component ScoreBadge inherits Rectangle {
     in property <string> text;
+    in property <float> scale: 1;
     background: Theme.bg-badge;
     border-radius: Theme.radius-sm;
-    height: 22px;
+    height: 22px * root.scale;
 
     HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
+        padding-left: 7px * root.scale;
+        padding-right: 7px * root.scale;
         padding-top: 2px;
         padding-bottom: 2px;
         alignment: center;
         Text {
             text: root.text;
             color: Theme.text-secondary;
-            font-size: 11px;
+            font-size: 11px * root.scale;
             font-weight: 700;
             vertical-alignment: center;
         }

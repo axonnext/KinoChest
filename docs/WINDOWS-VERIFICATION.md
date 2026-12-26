@@ -1,4 +1,4 @@
-# KinoChest 1.1.2 on Windows
+# KinoChest 1.1.4 on Windows
 
 [Project overview](../README.md) · [Setup guide](../installer/README.md) · [Uninstaller](../uninstaller/README.md) · [Build and signing notes](../packaging/SIGNING.md)
 
@@ -52,7 +52,7 @@ The Windows workflow also installs, checks, repairs and uninstalls KinoChest wit
 
 ## Check the window and Help
 
-1. **Display scaling.** Check the window at 100%, 125% and 150% scaling, in both appearances and with both cover sizes. Move it between two monitors with different scaling.
+1. **Display scaling.** Check the window at 100%, 125% and 150% scaling, in both appearances and both sizes, on the shelves and in List view. Move it between two monitors with different scaling.
 2. **Long names.** Use a long folder name, a title with accents and a title in another alphabet. Confirm that nothing is cut off without a way to read it in full.
 3. **Menu bar.** Open **Library**, move along to **Help** and back, then click **Settings** once. The Settings window has to open straight away. Check the menu bar in both appearances.
 4. **Keyboard.** Go through the window with **Tab** and watch the outline. Paste a key in **Settings** with **Ctrl+V** and save it with **Enter**. Open a cover with **Enter**, open **Fix Match…** and leave each page with **Esc**. [Mouse and Keyboard](../Help/keyboard.html) lists the keys.

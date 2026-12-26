@@ -1,5 +1,18 @@
 # KinoChest release notes
 
+## [1.1.4] — 2026-12-26
+
+* The README links to [KinoChest for Linux](https://github.com/axonnext/KCLinux), which has its own repository.
+
+## [1.1.3] — 2026-12-26
+
+### Window
+
+* **Large** in Settings, on the **View** tab, now makes List view bigger as well. The rows, their text and their buttons grow by half, as the covers on the shelves do. The setting is called **Size** instead of **Covers**.
+* In Large, a title that is too long for its line in List view continues on the next line. In Normal it still ends in “…”.
+* Episodes no longer have tooltips, neither in List view nor on a show’s page nor on their own page.
+* Messages that appear before the window opens, such as the one that KinoChest is already open, are sharp on displays scaled above 100%.
+
 ## [1.1.2] — 2026-12-25
 
 ### Matching

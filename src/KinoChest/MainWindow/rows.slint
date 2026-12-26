@@ -1,6 +1,6 @@
 import { ActionFocus, Button, CheckBox, FocusHistory, RatingBadge, ScoreBadge } from "../Controls/common.slint";
 import { Theme } from "../Controls/theme.slint";
-import { CoversData } from "covers.slint";
+import { CoversData, ShelfMetrics } from "covers.slint";
 import { ItemActions, ItemMenu } from "menus.slint";
 
 // One row of the virtualised catalogue list, or of the series panel's episodes. Movies and TV
@@ -19,9 +19,10 @@ export struct CatalogRow {
     // kind 2: "<tvshowName> (year)" or "<tvshowName> (year - year)"
     // kind 3: "episodeName · S02E05"
     title: string,
+    // kind 1 and 2: the name and year shown over the title
     tooltip: string,
     // Episode rows reserve enough room for the local number even when
-    // there is a long title. The full title remains available on hover.
+    // there is a long title.
     episode-position: string,
     episode-label: string,
     // A Continue Watching row targets the next episode for Play and Reveal.
@@ -55,22 +56,25 @@ component EntryActions inherits HorizontalLayout {
     in property <int> layer;
     in property <CatalogRow> entry;
     in property <string> imdb-label;
+    in property <float> scale: 1;
 
-    spacing: 6px;
+    spacing: 6px * root.scale;
     alignment: center;
 
     Button {
         layer: root.layer;
+        scale: root.scale;
         text: "Play";
         clicked => {
             ItemActions.play(root.entry.record-key);
         }
-        Tooltip {
+        if root.entry.kind != 3: Tooltip {
             text: @markdown("Opens the file in your default media player and marks it as watched");
         }
     }
     if root.entry.kind != 3: Button {
         layer: root.layer;
+        scale: root.scale;
         text: "Info";
         clicked => {
             ItemActions.open-details(root.entry.record-key);
@@ -78,6 +82,7 @@ component EntryActions inherits HorizontalLayout {
     }
     Button {
         layer: root.layer;
+        scale: root.scale;
         text: "Fix";
         clicked => {
             ItemActions.menu-chosen(root.entry.record-key, "fix");
@@ -85,6 +90,7 @@ component EntryActions inherits HorizontalLayout {
     }
     if root.entry.kind != 3: Button {
         layer: root.layer;
+        scale: root.scale;
         text: root.imdb-label;
         enabled: root.entry.imdb-url != "";
         clicked => {
@@ -93,6 +99,7 @@ component EntryActions inherits HorizontalLayout {
     }
     if root.entry.kind == 3: Button {
         layer: root.layer;
+        scale: root.scale;
         text: "Episode Info";
         clicked => {
             ItemActions.open-details(root.entry.record-key);
@@ -100,22 +107,39 @@ component EntryActions inherits HorizontalLayout {
     }
 }
 
+// A row's text on one line, only to measure it. In a large row a long title continues on the
+// next line, and the height that adds to the row (`more`) is kept off its buttons.
+component OneLine inherits Text {
+    in property <length> wrapped;
+    // What stands beside the first line and may be higher.
+    in property <length> badge;
+    out property <length> more: max(0px, root.wrapped - max(root.preferred-height, root.badge));
+    // With a place of its own it has no say in the size of the row.
+    x: 0px;
+    y: 0px;
+    visible: false;
+    accessible-role: none;
+}
+
 component SectionLabelRow inherits VerticalLayout {
     in property <string> label;
-    padding-top: 10px;
-    padding-bottom: 8px;
+    in property <float> scale: 1;
+    padding-top: 10px * root.scale;
+    padding-bottom: 8px * root.scale;
 
     Text {
         text: root.label;
         color: Theme.text-muted;
-        font-size: 11px;
+        font-size: 11px * root.scale;
         font-weight: 700;
+        wrap: root.scale > 1 ? word-wrap : no-wrap;
     }
 }
 
 component MovieRow inherits VerticalLayout {
     in property <int> layer;
     in property <CatalogRow> entry;
+    in property <float> scale: 1;
 
     // A CheckBox click overrides its `checked` binding, and list rows are reused as the list
     // scrolls, so re-sync the box whenever the row's data changes.
@@ -131,9 +155,16 @@ component MovieRow inherits VerticalLayout {
         border-width: 1px;
         border-color: Theme.border-subtle;
 
+        line := OneLine {
+            text: root.entry.title;
+            font-size: title.font-size;
+            font-weight: title.font-weight;
+            wrapped: title.preferred-height;
+            badge: root.entry.imdb-rating != "" ? 22px * root.scale : 0px;
+        }
         HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
+            padding: 12px * root.scale;
+            spacing: 12px * root.scale;
 
             watched-box := CheckBox {
                 layer: root.layer;
@@ -145,23 +176,25 @@ component MovieRow inherits VerticalLayout {
                 }
             }
 
-            VerticalLayout {
-                spacing: 3px;
+            lines := VerticalLayout {
+                spacing: 3px * root.scale;
                 alignment: center;
                 horizontal-stretch: 1;
                 HorizontalLayout {
-                    spacing: 8px;
-                    Text {
+                    spacing: 8px * root.scale;
+                    title := Text {
                         text: root.entry.title;
                         if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
                         color: root.entry.watched ? Theme.text-muted : Theme.text-primary;
-                        font-size: 15px;
+                        font-size: 15px * root.scale;
                         font-weight: 700;
                         vertical-alignment: center;
-                        overflow: elide;
+                        wrap: root.scale > 1 ? word-wrap : no-wrap;
+                        overflow: root.scale > 1 ? clip : elide;
                         horizontal-stretch: 1;
                     }
                     if root.entry.imdb-rating != "": RatingBadge {
+                        scale: root.scale;
                         rating: root.entry.imdb-rating;
                     }
                 }
@@ -169,15 +202,20 @@ component MovieRow inherits VerticalLayout {
                     text: root.entry.detail;
                     if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px * root.scale;
                     overflow: elide;
                 }
             }
 
-            EntryActions {
-                layer: root.layer;
-                entry: root.entry;
-                imdb-label: root.entry.link-label;
+            VerticalLayout {
+                alignment: center;
+                EntryActions {
+                    height: lines.preferred-height - line.more;
+                    layer: root.layer;
+                    scale: root.scale;
+                    entry: root.entry;
+                    imdb-label: root.entry.link-label;
+                }
             }
         }
 
@@ -197,6 +235,7 @@ component MovieRow inherits VerticalLayout {
 component SeriesRow inherits VerticalLayout {
     in property <int> layer;
     in property <CatalogRow> entry;
+    in property <float> scale: 1;
 
     padding-bottom: 8px;
 
@@ -206,47 +245,67 @@ component SeriesRow inherits VerticalLayout {
         border-width: 1px;
         border-color: Theme.border-subtle;
 
+        line := OneLine {
+            text: root.entry.title;
+            font-size: title.font-size;
+            font-weight: title.font-weight;
+            wrapped: title.preferred-height;
+        }
+        detail-line := OneLine {
+            text: root.entry.detail;
+            font-size: detail.font-size;
+            wrapped: detail.preferred-height;
+        }
         HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
+            padding: 12px * root.scale;
+            spacing: 12px * root.scale;
 
-            VerticalLayout {
-                spacing: 3px;
+            lines := VerticalLayout {
+                spacing: 3px * root.scale;
                 alignment: center;
                 horizontal-stretch: 1;
-                Text {
+                title := Text {
                     text: root.entry.title;
                     if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
                     color: root.entry.watched ? Theme.text-muted : Theme.text-primary;
-                    font-size: 15px;
+                    font-size: 15px * root.scale;
                     font-weight: 700;
-                    overflow: elide;
+                    wrap: root.scale > 1 ? word-wrap : no-wrap;
+                    overflow: root.scale > 1 ? clip : elide;
                 }
-                Text {
+                // Its episodes, after the title of the one that is next or matches the search.
+                detail := Text {
                     text: root.entry.detail;
                     if FocusHistory.layer == root.layer: Tooltip { text: @markdown("\{root.entry.tooltip}"); }
                     color: Theme.text-muted;
-                    font-size: 11px;
-                    overflow: elide;
+                    font-size: 11px * root.scale;
+                    wrap: root.scale > 1 ? word-wrap : no-wrap;
+                    overflow: root.scale > 1 ? clip : elide;
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
+            VerticalLayout {
                 alignment: center;
-                Button {
-                    layer: root.layer;
-                    text: "Episodes";
-                    clicked => {
-                        CoversData.opened(root.entry.record-key);
+                HorizontalLayout {
+                    height: lines.preferred-height - line.more - detail-line.more;
+                    spacing: 6px * root.scale;
+                    alignment: center;
+                    Button {
+                        layer: root.layer;
+                        scale: root.scale;
+                        text: "Episodes";
+                        clicked => {
+                            CoversData.opened(root.entry.record-key);
+                        }
                     }
-                }
-                Button {
-                    layer: root.layer;
-                    text: root.entry.link-label;
-                    enabled: root.entry.imdb-url != "";
-                    clicked => {
-                        ItemActions.open-link(root.entry.imdb-url);
+                    Button {
+                        layer: root.layer;
+                        scale: root.scale;
+                        text: root.entry.link-label;
+                        enabled: root.entry.imdb-url != "";
+                        clicked => {
+                            ItemActions.open-link(root.entry.imdb-url);
+                        }
                     }
                 }
             }
@@ -277,8 +336,10 @@ component BrowseEpisodeWatch inherits CheckBox {
 export component EpisodeRow inherits VerticalLayout {
     in property <int> layer;
     in property <CatalogRow> entry;
-    // A season page uses fixed-height rows. Browse retains its list spacing.
+    // A season page uses fixed-height rows. Browse retains its list spacing, and its size
+    // (`scale`) is the one chosen in Settings.
     in property <bool> in-season: false;
+    in property <float> scale: 1;
     in property <bool> selected: false;
     callback select-file(string);
 
@@ -292,8 +353,8 @@ export component EpisodeRow inherits VerticalLayout {
         VerticalLayout {
             // Keep the season row at its content height within its fixed slot.
             alignment: root.in-season ? start : stretch;
-            padding-left: root.in-season ? 0px : 14px;
-            padding-right: root.in-season ? 0px : 14px;
+            padding-left: root.in-season ? 0px : 14px * root.scale;
+            padding-right: root.in-season ? 0px : 14px * root.scale;
             padding-top: root.in-season ? 2px : 3px;
             padding-bottom: root.in-season ? 2px : root.entry.group-end ? 14px : 3px;
 
@@ -325,12 +386,18 @@ export component EpisodeRow inherits VerticalLayout {
                     }
                 }
 
+                line := OneLine {
+                    text: root.entry.episode-label;
+                    font-size: title.font-size;
+                    wrapped: title.preferred-height;
+                    badge: 22px * root.scale;
+                }
                 HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: root.in-season ? 5px : 10px;
-                    padding-bottom: root.in-season ? 5px : 10px;
-                    spacing: 10px;
+                    padding-left: 10px * root.scale;
+                    padding-right: 10px * root.scale;
+                    padding-top: root.in-season ? 5px : 10px * root.scale;
+                    padding-bottom: root.in-season ? 5px : 10px * root.scale;
+                    spacing: 10px * root.scale;
 
                     if !root.in-season: BrowseEpisodeWatch {
                         layer: root.layer;
@@ -338,39 +405,44 @@ export component EpisodeRow inherits VerticalLayout {
                         toggled => { ItemActions.toggle-watched(root.entry.record-key); }
                     }
 
-                    VerticalLayout {
-                        spacing: 2px;
+                    lines := VerticalLayout {
+                        spacing: 2px * root.scale;
                         alignment: center;
                         horizontal-stretch: 1;
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: 8px * root.scale;
                             Text {
+                                // Beside the first line of the title, as the rating is.
+                                max-height: 22px * root.scale;
                                 text: root.entry.episode-position;
                                 color: root.entry.watched ? Theme.text-muted : Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: 12px * root.scale;
                                 font-weight: 700;
                                 vertical-alignment: center;
                                 horizontal-stretch: 0;
                             }
-                            Text {
+                            title := Text {
                                 text: root.entry.episode-label;
                                 color: root.entry.watched ? Theme.text-muted : Theme.text-secondary;
-                                font-size: 14px;
+                                font-size: 14px * root.scale;
                                 vertical-alignment: center;
-                                overflow: elide;
+                                wrap: root.scale > 1 ? word-wrap : no-wrap;
+                                overflow: root.scale > 1 ? clip : elide;
                                 horizontal-stretch: 1;
                             }
                             if root.entry.imdb-rating != "": RatingBadge {
+                                scale: root.scale;
                                 rating: root.entry.imdb-rating;
                             }
                             if root.entry.imdb-rating == "": ScoreBadge {
+                                scale: root.scale;
                                 text: "No rating";
                             }
                         }
                         if !root.in-season && root.entry.rating-note != "": Text {
                             text: root.entry.rating-note;
                             color: Theme.text-accent;
-                            font-size: 12px;
+                            font-size: 12px * root.scale;
                             wrap: word-wrap;
                             overflow: elide;
                         }
@@ -380,13 +452,13 @@ export component EpisodeRow inherits VerticalLayout {
                             if root.in-season && root.entry.rating-note != "": Text {
                                 text: root.entry.rating-note + " · ";
                                 color: Theme.text-accent;
-                                font-size: 11px;
+                                font-size: 11px * root.scale;
                                 horizontal-stretch: 0;
                             }
                             Text {
                                 text: root.entry.detail;
                                 color: Theme.text-muted;
-                                font-size: 11px;
+                                font-size: 11px * root.scale;
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
@@ -399,19 +471,17 @@ export component EpisodeRow inherits VerticalLayout {
                         text: root.entry.watched ? "Watched" : "Unwatched";
                         screen-reader-label: (root.entry.watched ? "Mark as Unwatched" : "Mark as Watched") + " — " + root.entry.title;
                         clicked => { ItemActions.toggle-watched(root.entry.record-key); }
-                        Tooltip {
-                            text: root.entry.watched ? @markdown("Mark as Unwatched") : @markdown("Mark as Watched");
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        EntryActions {
+                            height: lines.preferred-height - line.more;
+                            layer: root.layer;
+                            scale: root.scale;
+                            entry: root.entry;
+                            imdb-label: root.entry.link-label;
                         }
                     }
-                    EntryActions {
-                        layer: root.layer;
-                        entry: root.entry;
-                        imdb-label: root.entry.link-label;
-                    }
-                }
-
-                if FocusHistory.layer == root.layer: Tooltip {
-                    text: @markdown("\{root.entry.tooltip}");
                 }
 
                 ItemMenu {
@@ -426,24 +496,29 @@ export component EpisodeRow inherits VerticalLayout {
     }
 }
 
-// Dispatches a catalogue row to its visual form. Used as the ListView delegate.
+// Dispatches a catalogue row to its visual form, in the size chosen in Settings. Used as the
+// ListView delegate.
 export component CatalogRowView inherits VerticalLayout {
     in property <int> layer;
     in property <CatalogRow> entry;
 
     if root.entry.kind == 0: SectionLabelRow {
+        scale: ShelfMetrics.row-scale;
         label: root.entry.title;
     }
     if root.entry.kind == 1: MovieRow {
         layer: root.layer;
+        scale: ShelfMetrics.row-scale;
         entry: root.entry;
     }
     if root.entry.kind == 2: SeriesRow {
         layer: root.layer;
+        scale: ShelfMetrics.row-scale;
         entry: root.entry;
     }
     if root.entry.kind == 3: EpisodeRow {
         layer: root.layer;
+        scale: ShelfMetrics.row-scale;
         entry: root.entry;
     }
 }

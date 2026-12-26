@@ -13,8 +13,8 @@ export struct DetailsState {
     // `movieName (year)`, or an episode's own name (for an episode without one,
     // `tvShowName (S02E05, year)`).
     headline: string,
+    // A movie's name and year, shown over its title; empty for an episode.
     tooltip: string,
-    show-tooltip: string,
     // Under an episode's name: `tvShowName (S02E05, year)`; empty otherwise.
     show-line: string,
     imdb-rating: string,
@@ -60,8 +60,8 @@ export global DetailsData {
     callback shelf-chosen(string, int);
 }
 
-// The title comes first. Its full text stays available on hover even for a
-// title that is longer than the window, as on the shelf.
+// The title comes first. A movie's or a show's full title stays available on hover
+// even when it is longer than the window, as on the shelf.
 export component InfoTitle inherits Rectangle {
     in property <string> tooltip;
     in property <string> title;
@@ -77,7 +77,7 @@ export component InfoTitle inherits Rectangle {
         overflow: elide;
         vertical-alignment: center;
     }
-    Tooltip { text: @markdown("\{root.tooltip}"); }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 
 export component InfoLine inherits Rectangle {
@@ -95,7 +95,7 @@ export component InfoLine inherits Rectangle {
         horizontal-alignment: root.align-right ? right : left;
         vertical-alignment: center;
     }
-    Tooltip { text: @markdown("\{root.tooltip}"); }
+    if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
 }
 
 export component InfoGenre inherits InfoLine {
@@ -181,7 +181,7 @@ component InfoPage inherits Card {
         y: 46px;
         width: root.content-width;
         text: root.state.show-line;
-        tooltip: root.state.show-tooltip;
+        tooltip: "";
     }
     HorizontalLayout {
         x: 244px;
@@ -214,6 +214,7 @@ component InfoPage inherits Card {
         x: root.width - self.width - 16px;
         y: root.rating-y;
         genre: root.state.genre;
+        tooltip: root.state.is-episode ? "" : self.text;
     }
     Button {
         layer: root.layer;
@@ -225,7 +226,7 @@ component InfoPage inherits Card {
         primary: true;
         enabled: !root.state.file-missing;
         clicked => { ItemActions.play(root.state.record-key); }
-        Tooltip { text: @markdown("Opens the file in your default media player and marks it as watched"); }
+        if !root.state.is-episode: Tooltip { text: @markdown("Opens the file in your default media player and marks it as watched"); }
     }
     Button {
         layer: root.layer;

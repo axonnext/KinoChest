@@ -5,12 +5,14 @@ import { PageLayout } from "paging.slint";
 
 // Sizes shared by the shelf view and Rust (which decodes posters at the cover's pixel size).
 export global ShelfMetrics {
-    // Large covers, chosen in Settings for big monitors (Rust sets it).
+    // Large covers, and large rows in the list, chosen in Settings for big monitors (Rust sets it).
     in-out property <bool> large: false;
     // Covers are small, like boxes on a video store's shelf, so a screen holds a good many;
     // large ones half as big again.
     out property <length> cover-width: root.large ? 120px : 80px;
     out property <length> cover-height: root.large ? 180px : 120px;
+    // The list's rows with their text and buttons: large ones half as big again, as covers are.
+    out property <float> row-scale: root.large ? 1.5 : 1;
     // Between covers on a line.
     out property <length> gap: 10px;
     // A genre and its covers sit indented under their section's heading.

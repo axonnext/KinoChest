@@ -122,6 +122,21 @@ fn every_part_of_the_release_has_the_same_version_and_licence() {
 }
 
 #[test]
+fn messages_before_the_window_opens_follow_the_displays_scaling() {
+    has(
+        &read("assets/kinochest.rc"),
+        &["\n1 24 \"kinochest.manifest\"\n"],
+    );
+    has(
+        &read("assets/kinochest.manifest"),
+        &[
+            ">PerMonitorV2, PerMonitor</dpiAwareness>",
+            "name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"",
+        ],
+    );
+}
+
+#[test]
 fn setup_installs_the_licence_the_notices_help_and_the_reference_table() {
     let licence = read("LICENSE");
     has(

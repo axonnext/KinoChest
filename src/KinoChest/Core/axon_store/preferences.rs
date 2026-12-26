@@ -82,7 +82,7 @@ pub(super) fn config_text(config: &AppConfig) -> Result<String, String> {
         1,
         &[
             "How a library is shown: on shelves or as a list (the toolbar's Shelf and List), and",
-            "from Settings, dark or light (Appearance) with normal or large covers (Covers)",
+            "from Settings, dark or light (Appearance) with normal or large covers and rows (Size)",
         ],
     );
     let view = [

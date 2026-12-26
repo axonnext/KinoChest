@@ -168,7 +168,7 @@ Enter your keys, choose an appearance and keep a copy of a catalogue.
 
 | View options | Light and Large |
 | --- | --- |
-| [![The View tab offers two appearances and two cover sizes.](../Help/pic-view-options.png)](../Help/pic-view-options.png) | [![Light and Large are selected and ready to save.](../Help/pic-light-preview.png)](../Help/pic-light-preview.png) |
+| [![The View tab offers two appearances and two sizes.](../Help/pic-view-options.png)](../Help/pic-view-options.png) | [![Light and Large are selected and ready to save.](../Help/pic-light-preview.png)](../Help/pic-light-preview.png) |
 
 | Export a catalogue | Export and import |
 | --- | --- |

@@ -2,9 +2,12 @@
 // the one Windows shows for it: in File Explorer, on the desktop, and in shortcuts to it.
 1 ICON "kinochest.ico"
 
+// What Windows has to know before the program runs (24 is a manifest).
+1 24 "kinochest.manifest"
+
 1 VERSIONINFO
-FILEVERSION 1,1,2,0
-PRODUCTVERSION 1,1,2,0
+FILEVERSION 1,1,4,0
+PRODUCTVERSION 1,1,4,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -16,12 +19,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "KinoChest\0"
-            VALUE "FileVersion", "1.1.2\0"
+            VALUE "FileVersion", "1.1.4\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Michael Lauzon. GPL-3.0-only.\0"
             VALUE "InternalName", "kinochest\0"
             VALUE "OriginalFilename", "kinochest.exe\0"
             VALUE "ProductName", "KinoChest\0"
-            VALUE "ProductVersion", "1.1.2\0"
+            VALUE "ProductVersion", "1.1.4\0"
         END
     END
     BLOCK "VarFileInfo"

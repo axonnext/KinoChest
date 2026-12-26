@@ -165,7 +165,7 @@ pub(crate) fn build_series_page<'a>(
     let mut rows = Vec::with_capacity(listed.len());
     let mut index = HashMap::with_capacity(listed.len());
     let recoverable = visible_recoveries(catalog, hidden);
-    let group = EpisodeGroup::new(listed.into(), tooltip.clone(), year, None);
+    let group = EpisodeGroup::new(listed.into(), None);
     let gaps = append_episode_rows(&[group], &recoverable, notes, &mut rows, &mut index);
 
     let panel = SeriesPanelView {

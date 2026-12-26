@@ -32,7 +32,7 @@ try {
     foreach ($name in '.cargo/config.toml', '.github/workflows/windows.yml', '.github/workflows/sign-windows.yml',
         '.github/workflows/check-duplicates.ps1', '.github/workflows/prepare-nsis.ps1', '.github/workflows/extract-installer-payload.ps1',
         '.github/workflows/sign-file.ps1', '.github/workflows/verify-signature.ps1', '.github/workflows/verify-release.ps1',
-        '.github/workflows/test-installer.ps1', 'assets/kinochest.ico', 'assets/kinochest.rc',
+        '.github/workflows/test-installer.ps1', 'assets/kinochest.ico', 'assets/kinochest.manifest', 'assets/kinochest.rc',
         'installer/build.ps1', 'installer/package.ps1', 'installer/pe-image.ps1', 'installer/KinoChest.nsi', 'installer/wizard.nsh',
         'installer/welcome.bmp', 'installer/header.bmp', 'installer/reply.rs', 'installer/engine/Cargo.lock', 'installer/engine/src/main.rs',
         'uninstaller/Uninstaller.nsi', 'uninstaller/engine/Cargo.lock', 'uninstaller/engine/src/main.rs') {

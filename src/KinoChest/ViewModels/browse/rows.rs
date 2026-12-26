@@ -12,7 +12,7 @@ use crate::Core::{
 use crate::MainWindow::bindings::CatalogRow;
 use crate::ViewModels::{
     imdb_search::{RatingAction, RatingGaps, rating_action},
-    tooltips::{episode_tooltip, title_tooltip},
+    tooltips::title_tooltip,
 };
 use slint::SharedString;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -341,8 +341,8 @@ pub(crate) fn build_catalog_view_with_hidden(
         // Never build a normal series row just to discard its counts and
         // links. Keep the missing-file selection local to each show.
         for batch in shows.chunks(256) {
-            let groups = parallel::map(batch, |(show, _, year, _)| {
-                let (name, from_file, years) = show.heading;
+            let groups = parallel::map(batch, |(show, ..)| {
+                let (name, _, years) = show.heading;
                 let missing: Vec<_> = show
                     .episodes
                     .iter()
@@ -354,12 +354,7 @@ pub(crate) fn build_catalog_view_with_hidden(
                     movie_display_title(name, years),
                     missing.len()
                 );
-                EpisodeGroup::new(
-                    missing.into(),
-                    title_tooltip(name, *year, from_file),
-                    *year,
-                    Some(header),
-                )
+                EpisodeGroup::new(missing.into(), Some(header))
             });
             append_episode_rows(&groups, &recoverable, notes, &mut rows, &mut index);
         }
@@ -415,30 +410,24 @@ pub(crate) fn build_catalog_view_with_hidden(
 }
 
 /// A season tab or one show's missing files. Each group has its own
-/// duplicate filenames, last row and fallback tooltip.
+/// duplicate filenames and last row.
 pub(crate) struct EpisodeGroup<'a> {
     // A season is already a contiguous slice of the open show's rows.
     // Only the missing-ratings list needs to own a filtered selection.
     listed: std::borrow::Cow<'a, [(&'a String, &'a AxonCatalogRecord)]>,
     repeated: HashSet<&'a str>,
-    tooltip: SharedString,
-    year: u32,
     header: Option<String>,
 }
 
 impl<'a> EpisodeGroup<'a> {
     pub(crate) fn new(
         listed: std::borrow::Cow<'a, [(&'a String, &'a AxonCatalogRecord)]>,
-        tooltip: SharedString,
-        year: u32,
         header: Option<String>,
     ) -> Self {
         let repeated = repeated_filenames(listed.iter().map(|(_, record)| *record));
         Self {
             listed,
             repeated,
-            tooltip,
-            year,
             header,
         }
     }
@@ -489,7 +478,6 @@ pub(crate) fn append_episode_rows(
                 record,
                 &group.repeated,
                 position + 1 == group.listed.len(),
-                (&group.tooltip, group.year),
                 action,
                 notes,
             );
@@ -524,7 +512,6 @@ fn episode_row(
     record: &AxonCatalogRecord,
     repeated: &HashSet<&str>,
     group_end: bool,
-    show: (&SharedString, u32),
     action: Option<RatingAction>,
     notes: &RatingNotes,
 ) -> CatalogRow {
@@ -553,7 +540,7 @@ fn episode_row(
         kind: ROW_EPISODE,
         record_key: key.into(),
         title: episode_display_line(episode_name, *season_number, *episode_number).into(),
-        tooltip: episode_tooltip(episode_name, show),
+        tooltip: SharedString::default(),
         episode_position: position.into(),
         episode_label: label.into(),
         next_episode: false,
@@ -1934,7 +1921,7 @@ pub(crate) mod tests {
             (String::from("c"), unmatched),
         ]);
         let listed: Vec<_> = catalog.iter().collect();
-        let group = EpisodeGroup::new(listed.into(), "Show".into(), 2019, None);
+        let group = EpisodeGroup::new(listed.into(), None);
         let mut rows = Vec::new();
         let mut index = HashMap::new();
         let gaps = append_episode_rows(
@@ -1963,7 +1950,7 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(i, key)| (key, if i < n { &direct } else { &gap }))
             .collect();
-        let group = EpisodeGroup::new(listed.into(), "Show".into(), 2019, Some("Show".into()));
+        let group = EpisodeGroup::new(listed.into(), Some("Show".into()));
         let mut rows = Vec::new();
         let mut index = HashMap::new();
         let notes = RatingNotes::for_test(&keys[n], &gap, "Episode not listed");
